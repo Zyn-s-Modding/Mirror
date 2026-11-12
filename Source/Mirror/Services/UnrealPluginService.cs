@@ -195,7 +195,7 @@ public class UnrealPluginService : IService
 
     private static async Task<bool> Compile(UnrealProject project)
     {
-        if (UnrealEngineInstall.BatchFile(project.EngineDirectory, "Build.bat") is not { } build)
+        if (UnrealEngineInstall.BatchFile(project.EngineDirectory, UnrealEngineInstall.BuildScriptName) is not { } build)
         {
             Report(project, UnrealEngineInstall.IsSourceBuild(project.EngineVersion)
                 ? $"No engine registered for source build {project.EngineVersion}. Open the project once through Unreal to register it."
@@ -213,9 +213,9 @@ public class UnrealPluginService : IService
 
         Report(project, $"Compiling {target}...");
 
-        var arguments = $"{target} Win64 Development -Project=\"{project.FilePath}\" -WaitMutex";
+        string[] arguments = [target, UnrealEngineInstall.BuildPlatform, "Development", $"-Project={project.FilePath}", "-WaitMutex"];
 
-        Append(project, BuildLogLine.Notice($"{build} {arguments}"));
+        Append(project, BuildLogLine.Notice($"{build} {string.Join(' ', arguments)}"));
 
         var exitCode = await Run(build, arguments, project.ProjectFolder, line =>
         {
@@ -313,14 +313,13 @@ public class UnrealPluginService : IService
         return null;
     }
 
-    private static async Task<int> Run(string fileName, string arguments, string workingDirectory, Action<string> output)
+    private static async Task<int> Run(string fileName, string[] arguments, string workingDirectory, Action<string> output)
     {
         using var process = new Process
         {
             StartInfo = new ProcessStartInfo
             {
-                FileName = fileName,
-                Arguments = arguments,
+                FileName = OperatingSystem.IsMacOS() ? "/bin/bash" : fileName,
                 WorkingDirectory = workingDirectory,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -328,6 +327,9 @@ public class UnrealPluginService : IService
                 CreateNoWindow = true
             }
         };
+
+        if (OperatingSystem.IsMacOS()) process.StartInfo.ArgumentList.Add(fileName);
+        foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
 
         process.OutputDataReceived += (_, e) =>
         {

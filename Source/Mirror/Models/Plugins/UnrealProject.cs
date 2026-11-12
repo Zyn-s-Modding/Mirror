@@ -115,7 +115,7 @@ public partial class UnrealProject : ObservableObject
     private string _engineOverride = string.Empty;
 
     [JsonIgnore] public string? EngineDirectory =>
-        UnrealEngineInstall.BatchFile(EngineOverride, "Build.bat") is not null
+        UnrealEngineInstall.BatchFile(EngineOverride, UnrealEngineInstall.BuildScriptName) is not null
             ? EngineOverride
             : UnrealEngineInstall.ResolveDirectory(EngineVersion)
               ?? UnrealEngineInstall.ResolveFromProject(ProjectFolder);

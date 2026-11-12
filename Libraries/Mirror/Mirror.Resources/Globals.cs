@@ -50,7 +50,7 @@ public static class Globals
     
     /* Application Folders */
     public static readonly string ApplicationDataFolder = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-    private static readonly string DataFolder = Path.Combine(ApplicationDataFolder, CODENAME);
+    public static readonly string DataFolder = Path.Combine(ApplicationDataFolder, CODENAME);
     
     public static readonly DirectoryInfo ProfilesFolder = new(Path.Combine(DataFolder, ".profiles"));
     public static readonly DirectoryInfo InstallationFolder = new(Path.Combine(DataFolder, ".installations"));

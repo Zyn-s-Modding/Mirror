@@ -2,20 +2,25 @@
     xmlns="https://github.com/avaloniaui"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     x:Class="Mirror.Controls.CursorEffectControl"
-    
+
     IsHitTestVisible="False">
-    
+
     <Canvas x:Name="CursorCanvas" Opacity="0.8" ClipToBounds="False">
-        <Ellipse x:Name="CursorCircle" 
-                 Width="120" 
-                 Height="120"
+        <Ellipse x:Name="CursorCircle"
+                 Width="360"
+                 Height="360"
                  ClipToBounds="False"
-                 Fill="#15FFFFFF"
                  Opacity="0"
                  IsVisible="False">
-            <Ellipse.Effect>
-                <BlurEffect Radius="90"/>
-            </Ellipse.Effect>
+            <Ellipse.Fill>
+                <!-- Draw the soft light directly. A low-alpha blurred layer can
+                     disappear in the macOS compositor. -->
+                <RadialGradientBrush>
+                    <GradientStop Color="#1AFFFFFF" Offset="0"/>
+                    <GradientStop Color="#0AFFFFFF" Offset="0.45"/>
+                    <GradientStop Color="#00FFFFFF" Offset="1"/>
+                </RadialGradientBrush>
+            </Ellipse.Fill>
         </Ellipse>
     </Canvas>
 </UserControl>

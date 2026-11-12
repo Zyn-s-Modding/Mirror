@@ -6,10 +6,10 @@
     xmlns:extensions="clr-namespace:Mirror.Resources.Extensions;assembly=Mirror.Resources"
     xmlns:texture="clr-namespace:CUE4Parse.UE4.Assets.Exports.Texture;assembly=CUE4Parse"
     xmlns:base="clr-namespace:Mirror.Resources.Framework.Base;assembly=Mirror.Resources"
-    xmlns:avalonia="clr-namespace:FluentIcons.Avalonia;assembly=FluentIcons.Avalonia"
+    xmlns:avalonia="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
     xmlns:profileEditor="clr-namespace:Mirror.ViewModels.ProfileEditor"
     xmlns:navigation="clr-namespace:Mirror.Controls.Navigation"
-    xmlns:fluent="clr-namespace:FluentIcons.Avalonia.Fluent;assembly=FluentIcons.Avalonia.Fluent"
+    xmlns:fluent="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
 
     x:Class="Mirror.Views.ProfileEditor.AdvancedProfileEditor"
     x:DataType="profileEditor:ProfileEditorViewModel"

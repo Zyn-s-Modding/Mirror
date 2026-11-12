@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <MirrorNativeRoot>$(MSBuildThisFileDirectory)../Dependencies/CUE4Parse/CUE4Parse-Natives</MirrorNativeRoot>
+    <!-- SDK project references can clear RuntimeIdentifier. A universal library
+         remains correct when an Intel app is published from Apple Silicon. -->
+    <MirrorNativeArch>universal</MirrorNativeArch>
+    <MirrorNativeOutput>$(MSBuildThisFileDirectory)../.artifacts/native/$(MirrorNativeArch)/$(Configuration)/CUE4Parse-Natives.dylib</MirrorNativeOutput>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CUE4PARSE_SKIP_NATIVE)' != 'true' and '$(CUE4PARSE_SKIP_NATIVE)' != '1'">
+    <MirrorNativeInputs Include="$(MirrorNativeRoot)/ACL/ACL.cpp;$(MirrorNativeRoot)/Features.cpp;$(MirrorNativeRoot)/common/*.h;$(MirrorNativeRoot)/ACL/includes/*.h;$(MirrorNativeRoot)/ACL/external/acl/includes/**/*.h;$(MirrorNativeRoot)/ACL/external/acl/external/rtm/includes/**/*.h;$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)build-macos-natives.sh" />
+    <Content Include="$(MirrorNativeOutput)" Link="CUE4Parse-Natives.dylib" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="Build-Natives" BeforeTargets="BeforeBuild"
+          Condition="'$(CUE4PARSE_SKIP_NATIVE)' != 'true' and '$(CUE4PARSE_SKIP_NATIVE)' != '1'"
+          Inputs="@(MirrorNativeInputs)" Outputs="$(MirrorNativeOutput)">
+    <Exec Command="bash &quot;$(MSBuildThisFileDirectory)build-macos-natives.sh&quot; &quot;$(MirrorNativeRoot)&quot; &quot;$(MirrorNativeOutput)&quot; &quot;$(MirrorNativeArch)&quot; &quot;$(Configuration)&quot;" />
+  </Target>
+  <Target Name="CleanCMakeProj" BeforeTargets="BeforeClean">
+    <Delete Files="$(MirrorNativeOutput)" />
+  </Target>
+</Project>

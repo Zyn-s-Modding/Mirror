@@ -1,0 +1,6 @@
+<Project>
+  <!-- The submodule's CMake target writes into its own checkout. On macOS build
+       its unchanged ACL sources with Apple's compiler into this repository's artifacts. -->
+  <Import Project="Build/MacNatives.targets"
+          Condition="$([MSBuild]::IsOSPlatform('OSX')) and '$(MSBuildProjectName)' == 'CUE4Parse'" />
+</Project>

@@ -18,7 +18,8 @@ public static class AudioUtilities
     private const string Ogg = "ogg";
 
     /* Covers the formats without a decoder of their own, when one has been put in the folder */
-    private const string VgmStream = "vgmstream-cli.exe";
+    private static string ExecutableSuffix => OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+    private static string VgmStream => "vgmstream-cli" + ExecutableSuffix;
 
     /* The ones this build carries a decoder for, and that nothing else reads */
     private static readonly string[] RadFormats = ["rada", "binka"];
@@ -60,7 +61,7 @@ public static class AudioUtilities
      * network or on anything being put in place by hand. */
     private static void ExtractShippedDecoders()
     {
-        if (ExtractedDecoders) return;
+        if (!OperatingSystem.IsWindows() || ExtractedDecoders) return;
         ExtractedDecoders = true;
 
         var assembly = Assembly.GetExecutingAssembly();
@@ -100,22 +101,38 @@ public static class AudioUtilities
         {
             ExtractShippedDecoders();
 
-            var dedicated = new FileInfo(Path.Combine(DecodersFolder.FullName, $"{extension}dec.exe"));
-            if (dedicated.Exists) return (dedicated, false);
+            var dedicated = FindExecutable($"{extension}dec" + ExecutableSuffix);
+            if (dedicated is not null) return (dedicated, false);
 
             /* RAD's formats read by their own decoder and by nothing else, so handing one to
              * vgmstream is a crash and a misleading failure rather than a fallback */
             if (RadFormats.Contains(extension))
             {
-                Log.Warning($"Missing {extension}dec.exe, .{extension} can only be decoded by it");
+                Log.Warning($"Missing {extension}dec{ExecutableSuffix}, .{extension} can only be decoded by it");
 
                 return null;
             }
 
-            var vgmStream = new FileInfo(Path.Combine(DecodersFolder.FullName, VgmStream));
-
-            return vgmStream.Exists ? (vgmStream, true) : null;
+            var vgmStream = FindExecutable(VgmStream);
+            return vgmStream is not null ? (vgmStream, true) : null;
         }
+    }
+
+    private static FileInfo? FindExecutable(string name)
+    {
+        // Finder-launched applications do not inherit a shell's Homebrew PATH.
+        var folders = new[] { DecodersFolder.FullName, Path.Combine(AppContext.BaseDirectory, "Decoders") }
+            .Concat((Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            .Concat(OperatingSystem.IsMacOS() ? new[] { "/opt/homebrew/bin", "/usr/local/bin" } : Array.Empty<string>());
+        foreach (var folder in folders.Distinct())
+        {
+            var file = new FileInfo(Path.Combine(folder, name));
+            if (!file.Exists) continue;
+            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(file.FullName) &
+                (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0) continue;
+            return file;
+        }
+        return null;
     }
 
     /* Converts a cooked sound to wav next to where it came from. */
@@ -140,17 +157,21 @@ public static class AudioUtilities
         try
         {
             /* vgmstream takes its output first and the input last, the dedicated decoders are -i/-o */
-            var arguments = decoder.Value.UsesVgmStream
-                ? $"-o \"{target}\" \"{sourcePath}\""
-                : $"-i \"{sourcePath}\" -o \"{target}\"";
-
-            using var process = Process.Start(new ProcessStartInfo
+            var start = new ProcessStartInfo
             {
                 FileName = decoder.Value.File.FullName,
-                Arguments = arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true
-            });
+            };
+            if (!decoder.Value.UsesVgmStream)
+            {
+                start.ArgumentList.Add("-i");
+                start.ArgumentList.Add(sourcePath);
+            }
+            start.ArgumentList.Add("-o");
+            start.ArgumentList.Add(target);
+            if (decoder.Value.UsesVgmStream) start.ArgumentList.Add(sourcePath);
+            using var process = Process.Start(start);
 
             if (process is null) return false;
 

@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using Mirror.Models;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -140,15 +142,15 @@ public class UpdateService : IService
             win.Show();
         
             win.WM.Title = $"{LatestRelease.Name} is now available!";
-            win.WM.PrimaryButtonText = "Update";
+            var updateAsset = UpdatePackage.SelectAsset(LatestRelease.Assets, OperatingSystem.IsMacOS(), RuntimeInformation.ProcessArchitecture);
+            win.WM.PrimaryButtonText = updateAsset is null ? "View Release" : "Update";
             win.WM.Tag = true;
             win.WM.OnPrimaryButtonClick += () =>
             {
-                var asset = LatestRelease.Assets.FirstOrDefault();
-                if (asset != null)
-                {
-                    _ = DownloadAndInstall(LatestRelease.Name, asset.DownloadUrl);
-                }
+                if (updateAsset is not null)
+                    _ = DownloadAndInstall(LatestRelease.Name, updateAsset.DownloadUrl);
+                else
+                    AppService.OpenLink(LatestRelease.TagUrl);
             };
             win.WM.TagType = TagType.Update;
             win.WM.Description = "Get the latest features and improvements in the new version.";
@@ -204,6 +206,12 @@ public class UpdateService : IService
                 throw new InvalidOperationException("Download returned no data.");
             }
             
+            if (OperatingSystem.IsMacOS())
+            {
+                await InstallMacUpdate(installPath, installationFolder.FullName);
+                return;
+            }
+
             using var archive = ArchiveFactory.Open(installPath);
             foreach (var entry in archive.Entries.Where(e => !e.IsDirectory))
             {
@@ -245,6 +253,7 @@ public class UpdateService : IService
         }
         catch (Exception ex)
         {
+            MainWM.Window.Show();
             var dialog = new ContentDialog
             {
                 Title = "Update Failed",
@@ -255,4 +264,43 @@ public class UpdateService : IService
             _ = dialog.ShowAsync();
         }
     }
+    private static async Task InstallMacUpdate(string package, string destination)
+    {
+        if (package.EndsWith(".dmg", StringComparison.OrdinalIgnoreCase) || package.EndsWith(".pkg", StringComparison.OrdinalIgnoreCase))
+        {
+            AppService.OpenLink(package);
+            MainWM.Window.Show();
+            return;
+        }
+
+        var extract = new ProcessStartInfo { UseShellExecute = false, RedirectStandardError = true };
+        if (package.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            extract.FileName = "/usr/bin/ditto";
+            foreach (var argument in new[] { "-x", "-k", package, destination }) extract.ArgumentList.Add(argument);
+        }
+        else
+        {
+            extract.FileName = "/usr/bin/tar";
+            foreach (var argument in new[] { "-xzf", package, "-C", destination }) extract.ArgumentList.Add(argument);
+        }
+        using (var process = Process.Start(extract) ?? throw new IOException("Could not start the archive extractor."))
+        {
+            var error = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            if (process.ExitCode != 0) throw new IOException(await error);
+        }
+
+        var bundle = Directory.EnumerateDirectories(destination, "Mirror.app", SearchOption.AllDirectories).FirstOrDefault()
+            ?? throw new FileNotFoundException("The update archive does not contain Mirror.app.");
+        var launch = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+        launch.ArgumentList.Add("-n");
+        launch.ArgumentList.Add(bundle);
+        Program.ReleaseMutex();
+        using var opener = Process.Start(launch) ?? throw new IOException("Could not open the updated app.");
+        await opener.WaitForExitAsync();
+        if (opener.ExitCode != 0) throw new IOException("macOS could not open the updated app.");
+        Environment.Exit(0);
+    }
+
 }

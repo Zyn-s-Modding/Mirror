@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using Mirror.Resources.Platform;
 
 using Microsoft.Win32;
 
@@ -10,6 +12,8 @@ namespace Mirror.Models.Plugins;
  * under the per-user Builds key keyed by a generated identifier */
 public static class UnrealEngineInstall
 {
+    public static string BuildScriptName => OperatingSystem.IsMacOS() ? "Build.sh" : "Build.bat";
+    public static string BuildPlatform => OperatingSystem.IsMacOS() ? "Mac" : "Win64";
     public static bool IsSourceBuild(string? association)
         => !string.IsNullOrWhiteSpace(association) && Guid.TryParse(association.Trim('{', '}'), out _);
 
@@ -34,7 +38,7 @@ public static class UnrealEngineInstall
 
         while (directory is not null)
         {
-            if (BatchFile(directory.FullName, "Build.bat") is not null) return directory.FullName;
+            if (BatchFile(directory.FullName, BuildScriptName) is not null) return directory.FullName;
 
             directory = directory.Parent;
         }
@@ -46,7 +50,9 @@ public static class UnrealEngineInstall
     {
         if (string.IsNullOrWhiteSpace(engineDirectory)) return null;
 
-        var path = Path.Combine(engineDirectory, "Engine", "Build", "BatchFiles", fileName);
+        var path = OperatingSystem.IsMacOS()
+            ? Path.Combine(engineDirectory, "Engine", "Build", "BatchFiles", "Mac", fileName)
+            : Path.Combine(engineDirectory, "Engine", "Build", "BatchFiles", fileName);
 
         return File.Exists(path) ? path : null;
     }
@@ -54,6 +60,20 @@ public static class UnrealEngineInstall
     /* The Builds key stores identifiers braced, the .uproject may or may not */
     private static string? ResolveSourceBuild(string association)
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "Library", "Application Support", "Epic", "UnrealEngine", "Install.ini");
+            if (!File.Exists(config)) return null;
+            foreach (var line in File.ReadLines(config))
+            {
+                var pair = line.Split('=', 2);
+                if (pair.Length == 2 && pair[0].Trim().Trim('{', '}').Equals(association.Trim('{', '}'), StringComparison.OrdinalIgnoreCase))
+                    return Normalize(pair[1].Trim());
+            }
+            return null;
+        }
+        if (!OperatingSystem.IsWindows()) return null;
         using var builds = Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\Unreal Engine\Builds");
 
         if (builds is null) return null;
@@ -72,6 +92,14 @@ public static class UnrealEngineInstall
 
     private static string? ResolveLauncherBuild(string association)
     {
+        var launcher = EpicInstallations.Read().FirstOrDefault(install => install.AppName.Equals($"UE_{association}", StringComparison.OrdinalIgnoreCase));
+        if (launcher is not null && Directory.Exists(launcher.InstallLocation)) return Normalize(launcher.InstallLocation);
+        if (OperatingSystem.IsMacOS())
+        {
+            string[] candidates = [$"/Users/Shared/Epic Games/UE_{association}", $"/Users/Shared/UnrealEngine/{association}", $"/Users/Shared/UnrealEngine/UE_{association}"];
+            return candidates.FirstOrDefault(path => BatchFile(path, BuildScriptName) is not null);
+        }
+        if (!OperatingSystem.IsWindows()) return null;
         foreach (var root in new[] { Registry.LocalMachine, Registry.CurrentUser })
         {
             using var key = root.OpenSubKey($@"SOFTWARE\EpicGames\Unreal Engine\{association}");

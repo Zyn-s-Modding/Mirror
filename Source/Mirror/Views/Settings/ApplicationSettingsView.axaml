@@ -7,7 +7,7 @@
     xmlns:versions="clr-namespace:CUE4Parse.UE4.Versions;assembly=CUE4Parse"
     xmlns:extensions="clr-namespace:Mirror.Resources.Extensions;assembly=Mirror.Resources"
     xmlns:settings="clr-namespace:Mirror.ViewModels.Settings"
-    xmlns:fluent="clr-namespace:FluentIcons.Avalonia.Fluent;assembly=FluentIcons.Avalonia.Fluent"
+    xmlns:fluent="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
 
     x:Class="Mirror.Views.Settings.ApplicationSettingsView"
     x:DataType="settings:ApplicationSettingsViewModel"

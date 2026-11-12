@@ -20,6 +20,10 @@ public static class SyncToFModel
     
     private static DateTime _lastLoadTime = DateTime.MinValue;
 
+    private static string NormalizeDirectory(string path) => OperatingSystem.IsWindows()
+        ? path.Replace('/', '\\').TrimEnd('\\')
+        : path.TrimEnd('/');
+
     private static async Task Load()
     {
         if ((DateTime.UtcNow - _lastLoadTime).TotalSeconds < 1)
@@ -87,7 +91,7 @@ public static class SyncToFModel
                 });
             }
 
-            var archiveDirectory = profile.ArchiveDirectory.Replace("/", "\\").TrimEnd('\\');
+            var archiveDirectory = NormalizeDirectory(profile.ArchiveDirectory);
             
             perDirectory[archiveDirectory] = new JsonObject
             {
@@ -136,7 +140,7 @@ public static class SyncToFModel
 
         if (MainWM.CurrentProfile is not null)
         {
-            var archiveDirectory = MainWM.CurrentProfile.ArchiveDirectory.Replace("/", "\\").TrimEnd('\\');
+            var archiveDirectory = NormalizeDirectory(MainWM.CurrentProfile.ArchiveDirectory);
 
             Node["GameDirectory"] = archiveDirectory;
         }

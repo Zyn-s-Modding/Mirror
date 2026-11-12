@@ -6,7 +6,7 @@
     xmlns:windowModels="clr-namespace:Mirror.WindowModels"
     xmlns:window="clr-namespace:Mirror.Controls.Window"
     xmlns:plugins="clr-namespace:Mirror.Models.Plugins"
-    xmlns:fluent="clr-namespace:FluentIcons.Avalonia;assembly=FluentIcons.Avalonia"
+    xmlns:fluent="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
 
     x:Class="Mirror.Windows.BuildLogWindow"
     x:DataType="windowModels:BuildLogWindowModel"

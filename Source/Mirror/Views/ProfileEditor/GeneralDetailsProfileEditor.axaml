@@ -4,7 +4,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:enum="clr-namespace:Mirror.Converters.Enum"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:fluent="clr-namespace:FluentIcons.Avalonia.Fluent;assembly=FluentIcons.Avalonia.Fluent"
+    xmlns:fluent="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
     xmlns:profileEditor="clr-namespace:Mirror.ViewModels.ProfileEditor"
     xmlns:navigation="clr-namespace:Mirror.Controls.Navigation"
 

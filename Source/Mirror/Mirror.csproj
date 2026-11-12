@@ -9,16 +9,16 @@
       <FileVersion>1.0.0.0</FileVersion>
       <AssemblyVersion>1.0.0.0</AssemblyVersion>
 
-      <ApplicationManifest>Application/app.manifest</ApplicationManifest>
+      <ApplicationManifest Condition="'$(OS)' == 'Windows_NT'">Application/app.manifest</ApplicationManifest>
 
       <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
       <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
-      <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+      <BuiltInComInteropSupport Condition="'$(OS)' == 'Windows_NT'">true</BuiltInComInteropSupport>
       <PublishSingleFile>true</PublishSingleFile>
 
-      <RuntimeIdentifier>win-x64</RuntimeIdentifier>
       <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-      <TargetFramework>net10.0-windows</TargetFramework>
+      <TargetFramework>net10.0</TargetFramework>
+      <TargetFramework Condition="'$(OS)' == 'Windows_NT' or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-'))">net10.0-windows</TargetFramework>
       <SelfContained>true</SelfContained>
       <OutputType>WinExe</OutputType>
       <Nullable>enable</Nullable>
@@ -61,7 +61,7 @@
       <PackageReference Include="Serilog.Sinks.File" Version="7.0.0"/>
       <PackageReference Include="SharpCompress" Version="0.41.0" />
       <PackageReference Include="System.Reactive" Version="6.0.1"/>
-      <PackageReference Include="Microsoft-WindowsAPICodePack-ShellExtensions" Version="1.1.4" />
+      <PackageReference Include="Microsoft-WindowsAPICodePack-ShellExtensions" Version="1.1.4" Condition="'$(TargetFramework)' == 'net10.0-windows'" />
       <!-- <- Licensed ~~~~~~~~~~~ -->
   </ItemGroup>
 
@@ -205,32 +205,25 @@
     </Compile>
   </ItemGroup>
 
-  <Target Name="IncludePlugins" BeforeTargets="ResolveProjectReferences">
-      <ItemGroup>
-        <ProjectReference Include="..\..\Plugins\Branded\**\Mirror.Plugins.*.csproj" />
-        <ProjectReference Include="..\..\Plugins\**\Mirror.Plugins.*.csproj" />
-      </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Plugins/**/Mirror.Plugins.*.csproj" />
+  </ItemGroup>
+
+  <!-- Plugin references are resolved normally so their dependencies appear in
+       Mirror.deps.json. Copy the resolved assemblies into the discovery folder. -->
+  <Target Name="CopyPluginDlls" AfterTargets="Build">
+    <ItemGroup>
+      <BuiltPluginDlls Include="@(ReferenceCopyLocalPaths)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Mirror.Plugins.'))" />
+    </ItemGroup>
+    <Copy SourceFiles="@(BuiltPluginDlls)" DestinationFolder="$(TargetDir)Plugins/" SkipUnchangedFiles="true" />
   </Target>
 
-  <Target Name="CopyPluginDllsToDebug" AfterTargets="ResolveReferences">
+  <Target Name="PublishPlugins" AfterTargets="Publish">
     <ItemGroup>
-        <BuiltPluginDlls Include="..\..\Plugins\Branded\**\bin\Debug\$(TargetFramework)\$(RuntimeIdentifier)\Mirror.Plugins.*.dll" />
-        <BuiltPluginDlls Include="..\..\Plugins\**\bin\Debug\$(TargetFramework)\$(RuntimeIdentifier)\Mirror.Plugins.*.dll" />
+      <PublishedPluginDlls Include="$(TargetDir)Plugins/Mirror.Plugins.*.dll" />
     </ItemGroup>
-
-    <Message Text="Found plugin: %(BuiltPluginDlls.Identity)" Importance="high" />
-
-    <Copy SourceFiles="@(BuiltPluginDlls)"
-          DestinationFolder="$(OutputPath)Plugins\"
-          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(PublishedPluginDlls)" DestinationFolder="$(PublishDir)Plugins/" SkipUnchangedFiles="true" />
   </Target>
-
-  <Target Name="CopyPlugins" AfterTargets="Publish">
-    <ItemGroup>
-        <PluginAssemblies Include="..\..\Plugins\Branded\**\bin\Debug\$(TargetFramework)\$(RuntimeIdentifier)\Mirror.Plugins.*.dll" />
-    </ItemGroup>
-    <Copy SourceFiles="@(PluginAssemblies)" DestinationFolder="$(PublishDir)Plugins\" />
-    </Target>
 
   <Target Name="DeletePdbFiles" AfterTargets="Publish">
       <ItemGroup>

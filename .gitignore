@@ -83,3 +83,7 @@ _[Ss]cripts
 Source/Core/Assets/TestScreenshot.png
 /Release
 
+
+# Local macOS build and application bundles
+/.artifacts/
+/artifacts/

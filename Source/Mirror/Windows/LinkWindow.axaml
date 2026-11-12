@@ -7,7 +7,7 @@
     xmlns:window="clr-namespace:Mirror.Controls.Window"
     xmlns:controls="clr-namespace:Mirror.Controls"
     xmlns:fluentControls="clr-namespace:FluentAvalonia.UI.Controls;assembly=FluentAvalonia"
-    xmlns:avalonia="clr-namespace:FluentIcons.Avalonia;assembly=FluentIcons.Avalonia"
+    xmlns:avalonia="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
     xmlns:profiles="clr-namespace:Mirror.Controls.Profiles"
     x:Name="Root"
 

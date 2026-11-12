@@ -1,3 +1,5 @@
+using System;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Mirror.Extensions;
@@ -12,6 +14,8 @@ public partial class MainWindow : WindowBase<MainWindowModel>
     {
         InitializeComponent();
         DataContext = WindowModel;
+        if (OperatingSystem.IsMacOS())
+            KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.E, KeyModifiers.Meta), Command = new CommunityToolkit.Mvvm.Input.RelayCommand(WindowModel.RequestEditProfile) });
         
         Navigation.App.Initialize(MainNavigationView);
         Navigation.App.OnNavigate += WindowModel.OnNavigationItemSelected;

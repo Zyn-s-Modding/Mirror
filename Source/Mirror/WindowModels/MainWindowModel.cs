@@ -14,7 +14,6 @@ using CommunityToolkit.Mvvm.Input;
 
 using FluentAvalonia.UI.Controls;
 using FluentIcons.Common;
-using Microsoft.WindowsAPICodePack.Taskbar;
 using Serilog;
 using Mirror.Cloud.Controllers;
 using Mirror.Controls.Profiles;
@@ -398,7 +397,7 @@ public partial class MainWindowModel : WindowModelBase
         CurrentProfile.IsInitialized = false;
 
         _ = Dispatcher.UIThread.InvokeAsync(() => ProfileSelectionVM.UpdateProfileCard(CurrentProfile));
-        App.SetAppProgressState(TaskbarProgressBarState.Indeterminate);
+        App.SetAppProgressState(AppProgressState.Indeterminate);
 
         NavigateToStatus(AppStatus.Active);
         
@@ -434,7 +433,7 @@ public partial class MainWindowModel : WindowModelBase
         
         Dispatcher.UIThread.InvokeAsync(StopTitleBarBeatEffect);
         Dispatcher.UIThread.InvokeAsync(() => ProfileSelectionVM.UpdateProfileCard(CurrentProfile));
-        App.SetAppProgressState(TaskbarProgressBarState.NoProgress);
+        App.SetAppProgressState(AppProgressState.NoProgress);
 
         UpdateDiscordDetailStatus();
         OnPropertyChanged(nameof(IsProfileInitialized));
@@ -445,7 +444,7 @@ public partial class MainWindowModel : WindowModelBase
         if (inProfile.FileName != CurrentProfile!.FileName) return;
         
         NavigateToStatus(AppStatus.Idle);
-        App.SetAppProgressState(TaskbarProgressBarState.Error);
+        App.SetAppProgressState(AppProgressState.Error);
                     
         await Dispatcher.UIThread.InvokeAsync(() =>
         {

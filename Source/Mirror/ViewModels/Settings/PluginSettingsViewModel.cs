@@ -154,9 +154,9 @@ public partial class PluginSettingsViewModel : ViewModelBase
 
         var engine = NormalizePath(selected);
 
-        if (UnrealEngineInstall.BatchFile(engine, "Build.bat") is null)
+        if (UnrealEngineInstall.BatchFile(engine, UnrealEngineInstall.BuildScriptName) is null)
         {
-            Info.Message("Not an Engine Folder", @"That folder has no Engine\Build\BatchFiles\Build.bat.", InfoBarSeverity.Error);
+            Info.Message("Not an Engine Folder", $"That folder has no Unreal Engine {UnrealEngineInstall.BuildScriptName} build script.", InfoBarSeverity.Error);
 
             return false;
         }

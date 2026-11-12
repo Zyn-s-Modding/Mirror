@@ -11,7 +11,7 @@
      x:Class="Mirror.Application.AppInstance">
 
   <Application.Styles>
-    <styling:FluentAvaloniaTheme/>
+    <styling:FluentAvaloniaTheme PreferSystemTheme="False"/>
     <FluentTheme/>
 
     <StyleInclude Source="/Styles/ButtonStyles.axaml"/>
@@ -22,6 +22,7 @@
 
     <Style Selector="Window">
       <Setter Property="Background" Value="{DynamicResource BackgroundBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource ForegroundBrush}"/>
       <Setter Property="ExtendClientAreaToDecorationsHint" Value="True"/>
       <Setter Property="ExtendClientAreaTitleBarHeightHint" Value="{DynamicResource TitleBarHeight}"/>
       <Setter Property="ExtendClientAreaChromeHints" Value="NoChrome"/>

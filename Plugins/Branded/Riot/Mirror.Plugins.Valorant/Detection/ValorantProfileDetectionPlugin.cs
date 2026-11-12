@@ -25,9 +25,11 @@ public sealed class ValorantProfileDetectionPlugin : IGameDetectionPlugin
 #pragma warning disable CA1416
     private static BaseProfile? DetectValorantGame(string appName, string pakPath, EGame version, string gameId)
     {
+        if (!OperatingSystem.IsWindows()) return null;
+
         try
         {
-            var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\tof_launcher");
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\tof_launcher");
             if (key is not null)
             {
                 var installPath = key.GetValue("GameInstallPath") as string;

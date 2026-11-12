@@ -130,6 +130,7 @@ public class Profile : BaseProfileDisplay
         Status.SetState(EProfileStatus.Active);
         
         UpdateStatus("Loading Native Libraries");
+        await Mirror.Resources.Models.NativeLibraryLoader.Load(RuntimeFolder).WaitAsync(cancellationToken);
         
         IsInitialized = false;
         Log.Information($"Initializing profile {Name}.. ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~");
@@ -895,8 +896,21 @@ public class Profile : BaseProfileDisplay
     {
         if (File.Exists(SavedFilePath))
         {
-            var argument = $"/select,\"{SavedFilePath}\"";
-            Process.Start(new ProcessStartInfo("explorer.exe", argument) { UseShellExecute = true });
+            if (OperatingSystem.IsMacOS())
+            {
+                var start = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                start.ArgumentList.Add("-R");
+                start.ArgumentList.Add(SavedFilePath);
+                Process.Start(start);
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{SavedFilePath}\"") { UseShellExecute = true });
+            }
+            else
+            {
+                Mirror.Services.AppService.OpenLink(Path.GetDirectoryName(SavedFilePath)!);
+            }
         }
     }
     

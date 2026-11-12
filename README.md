@@ -27,6 +27,13 @@ git clone https://github.com/JsonAsAsset/Mirror --recursive
 ```
 dotnet publish Source/Mirror -c Release --no-self-contained -r win-x64 -o "./Release" -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -p:IncludeNativeLibrariesForSelfExtract=true
 ```
+#### macOS
+```sh
+git submodule update --init --recursive
+bash Build/publish-macos.sh
+```
+Builds a self-contained app and ZIP for the current Mac. Use `bash Build/publish-macos.sh osx-x64` for Intel or `osx-arm64` for Apple Silicon. See [macOS setup, native codecs, and build instructions](docs/macos.md).
+
 #### Update Libraries
 ```
 Dependencies\update_libraries.bat

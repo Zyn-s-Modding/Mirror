@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
+using Avalonia.Styling;
 using Mirror.Resources.Migration;
 using Serilog;
 
@@ -25,6 +26,9 @@ public class AppInstance : Avalonia.Application
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
+        // FluentAvalonia can query the OS during construction, before its XAML
+        // settings are applied. Keep the palette consistent with our dark surfaces.
+        RequestedThemeVariant = ThemeVariant.Dark;
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -44,8 +48,7 @@ public class AppInstance : Avalonia.Application
             App.Initialize(desktop);
             
             Log.Information($"Mirror version: {VERSION}");
-            _ = NativeLibraryLoader.Load(RuntimeFolder);
-            TextureDecoder.UseAssetRipperTextureDecoder = false;
+            _ = NativeLibraryLoader.Preload(RuntimeFolder);
 
             AppServices.Plugins.Load();
 

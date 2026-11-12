@@ -378,7 +378,7 @@ public partial class CloudApiController : ControllerBase
                         var ownerName = wave.Owner!.Name;
                         ownerName = ownerName.SubstringBeforeWithLast('/').TrimEnd('/');
 
-                        var cleanOwner = ownerName.TrimStart('/').Replace("/", "\\");
+                        var cleanOwner = ownerName.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
                         var savePath = Path.Combine(Globals.AudioFilesFolder.FullName, cleanOwner);
 
                         /* Named for the codec it actually is: newer titles cook RAD Audio, and

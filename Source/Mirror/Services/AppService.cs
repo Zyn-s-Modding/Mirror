@@ -4,7 +4,9 @@ using Avalonia.Platform.Storage;
 
 using FluentAvalonia.UI.Controls;
 
+#if WINDOWS
 using Microsoft.WindowsAPICodePack.Taskbar;
+#endif
 using Serilog;
 
 using System;
@@ -17,7 +19,8 @@ using System.Threading.Tasks;
 
 using Mirror.Framework;
 using Mirror.Models;
-using Microsoft.VisualBasic.Logging;
+using Mirror.Models.Enums;
+
 using Log = Serilog.Log;
 
 namespace Mirror.Services;
@@ -57,7 +60,7 @@ public class AppService : IService
             Title = "Select a Folder"
         })).FirstOrDefault();
 
-        return folder is not null ? Uri.UnescapeDataString(folder.Path.AbsolutePath) : null;
+        return folder is not null ? folder.TryGetLocalPath() : null;
     }
 
     public async Task<string?> BrowseFileDialog(string suggestedFileName = "", params FilePickerFileType[] fileTypes)
@@ -70,7 +73,7 @@ public class AppService : IService
             Title = "Select a File"
         })).FirstOrDefault();
 
-        return file is not null ? Uri.UnescapeDataString(file.Path.AbsolutePath) : null;
+        return file is not null ? file.TryGetLocalPath() : null;
     }
 
     public static void OpenLink(string path)
@@ -95,12 +98,14 @@ public class AppService : IService
         App.Clipboard.SetTextAsync(Text);
     }
 
-    public void SetAppProgressState(TaskbarProgressBarState State)
+    public void SetAppProgressState(AppProgressState state)
     {
-        if (TaskbarManager.IsPlatformSupported || !HasActiveWindow())
+#if WINDOWS
+        if (OperatingSystem.IsWindows() && TaskbarManager.IsPlatformSupported && HasActiveWindow())
         {
-            TaskbarManager.Instance.SetProgressState(State);
+            TaskbarManager.Instance.SetProgressState((TaskbarProgressBarState)state);
         }
+#endif
     }
 
     private static bool HasActiveWindow()
@@ -115,6 +120,8 @@ public class AppService : IService
     [RequiresAssemblyFiles]
     public void RefreshWindowJumpList()
     {
+#if WINDOWS
+        if (!OperatingSystem.IsWindows()) return;
         if (!TaskbarManager.IsPlatformSupported)
         {
             return;
@@ -157,5 +164,6 @@ public class AppService : IService
         {
             Log.Warning($"Could not update the jump list: {exception.Message}");
         }
+#endif
     }
 }

@@ -68,7 +68,7 @@ public sealed class FortniteTextureStreamingPlugin : ITextureStreamingPlugin, IG
     {
         if (string.IsNullOrEmpty(profile.ArchiveDirectory)) return string.Empty;
 
-        var onDemandPath = Path.Combine(profile.ArchiveDirectory, @"..\..\..\Cloud\IoStoreOnDemand.ini");
+        var onDemandPath = Path.GetFullPath(Path.Combine(profile.ArchiveDirectory, "..", "..", "..", "Cloud", "IoStoreOnDemand.ini"));
         if (!File.Exists(onDemandPath)) return string.Empty;
 
         var onDemandIni = new ConfigIni();

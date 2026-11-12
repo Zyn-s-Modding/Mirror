@@ -5,7 +5,7 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     
     xmlns:controls="clr-namespace:FluentAvalonia.UI.Controls;assembly=FluentAvalonia"
-    xmlns:avalonia="clr-namespace:FluentIcons.Avalonia;assembly=FluentIcons.Avalonia"
+    xmlns:avalonia="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
     xmlns:windowModels="clr-namespace:Mirror.WindowModels"
     xmlns:profiles="clr-namespace:Mirror.Controls.Profiles"
     xmlns:avalonia1="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
