@@ -1,0 +1,45 @@
+// Adapted from CUE4Parse, licensed under Apache-2.0.
+using CUE4Parse.UE4.Objects.Core.Math;
+using CUE4Parse.UE4.Readers;
+using CUE4Parse.UE4.Versions;
+
+namespace CUE4Parse.UE4.Assets.Exports.StaticMesh
+{
+    public class FLumenCardBuildData
+    {
+        public FLumenCardOBB OBB;
+        public byte LODLevel;
+        public byte AxisAlignedDirectionIndex;
+
+        public FLumenCardBuildData(FArchive Ar)
+        {
+            OBB = Ar.Read<FLumenCardOBB>();
+            LODLevel = Ar.Game < GAME_UE5_1 ? Ar.Read<byte>() : (byte) 0x00;
+            AxisAlignedDirectionIndex = Ar.Read<byte>();
+        }
+    }
+
+    public struct FLumenCardOBB
+    {
+        public FVector AxisX, AxisY, AxisZ, Origin, Extent;
+    }
+
+    public class FCardRepresentationData
+    {
+        public FBox Bounds;
+        public int MaxLodLevel;
+        public bool bMostlyTwoSided;
+        public FLumenCardBuildData[] CardBuildData;
+
+        public FCardRepresentationData(FArchive Ar)
+        {
+            Bounds = Ar.Game != GAME_Highguard ? new FBox(Ar) : Ar.Read<FBox>();
+            MaxLodLevel = Ar.Game < GAME_UE5_1 || Ar.Game == GAME_WorldofJadeDynasty ? Ar.Read<int>() : 0;
+            // Some UE5.1 main-branch builds shipped this field with the bulk resource table.
+            var hasMostlyTwoSided = Ar.Game >= GAME_UE5_2 ||
+                                    Ar.Game == GAME_UE5_1 && Ar.Ver >= EUnrealEngineObjectUE5Version.DATA_RESOURCES;
+            bMostlyTwoSided = hasMostlyTwoSided && Ar.ReadBoolean();
+            CardBuildData = Ar.ReadArray(() => new FLumenCardBuildData(Ar));
+        }
+    }
+}

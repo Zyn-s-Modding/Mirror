@@ -1,5 +1,3 @@
-using CUE4Parse.Utils;
-
 using Microsoft.AspNetCore.Mvc;
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
@@ -21,21 +19,15 @@ public partial class CloudApiController
     {
         if (!IsBaseProfileReady || path is null) return NotInitializedResponse;
 
-        path = path.SubstringBefore('.');
-
         var profile = FindBaseProfileForPath(path, found: out var found);
-        if (!found) return NotFoundResponse;
+        if (!found || profile is null) return NotFoundResponse;
 
         var provider = profile.Provider;
 
-        var wasUsing = provider.MappingsContainer;
-        var editorSchema = EditorSchemaFor(provider);
-
-        if (editorSchema is not null) provider.MappingsContainer = editorSchema;
-
-        try
+        using (provider.UseMappings(EditorSchemaFor(provider)))
         {
-            if (!provider.TryLoadPackage($"{path}.o.uasset", out var editorAsset)) return NotFoundResponse;
+            var editorAsset = FindEditorCompanion(path, provider);
+            if (editorAsset is null) return NotFoundResponse;
 
             return new JsonResult(editorAsset.GetExports().Select(one => new
             {
@@ -43,10 +35,6 @@ public partial class CloudApiController
                 type = one.ExportType,
                 properties = one.Properties.Select(held => held.Name.Text).ToArray()
             }).ToArray());
-        }
-        finally
-        {
-            provider.MappingsContainer = wasUsing;
         }
     }
 

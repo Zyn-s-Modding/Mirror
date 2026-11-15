@@ -76,6 +76,7 @@ public static class EngineSchema
         }
 
         var completed = 0;
+        var added = 0;
         var already = 0;
 
         var refused = new List<string>();
@@ -86,11 +87,16 @@ public static class EngineSchema
         {
             if (token is not JObject entry) continue;
 
-            if (!mappings.Types.TryGetValue(name, out var schema)) continue;
+            if (entry["Properties"] is not JArray listed) continue;
 
-            var listed = entry["Properties"] as JArray;
-
-            if (listed is null) continue;
+            if (!mappings.Types.TryGetValue(name, out var schema))
+            {
+                schema = new Struct(mappings, name, (string?) entry["Super"], [], 0);
+                Rebuild(schema, listed);
+                mappings.Types.Add(name, schema);
+                added++;
+                continue;
+            }
 
             /* Counting as far as the engine does is not the same as agreeing with it.
              *
@@ -126,8 +132,8 @@ public static class EngineSchema
             completed++;
         }
 
-        Log.Information("Completed {0} type(s) from the engine schema, {1} put back in order, {2} already whole, {3} left alone",
-            completed, reordered.Count, already, refused.Count);
+        Log.Information("Completed {0} type(s) from the engine schema, added {1}, reordered {2}, {3} already whole, {4} left alone",
+            completed, added, reordered.Count, already, refused.Count);
 
         if (reordered.Count > 0)
         {
@@ -196,43 +202,31 @@ public static class EngineSchema
     /* Whether the mappings name the same properties in the same places the engine does */
     private static bool Agrees(Struct schema, JArray listed)
     {
-        for (var index = 0; index < listed.Count; index++)
+        var index = 0;
+        foreach (var entry in listed)
         {
-            if (!schema.Properties.TryGetValue(index, out var property)) continue;
-
-            if ((string?) listed[index]["Name"] != property.Name) return false;
+            var width = (int?) entry["ArraySize"] ?? 1;
+            for (var element = 0; element < width; element++, index++)
+            {
+                if (!schema.Properties.TryGetValue(index, out var property)
+                    || (string?) entry["Name"] != property.Name || property.Index != element) return false;
+            }
         }
 
-        return true;
+        return index == schema.PropertyCount;
     }
 
     private static bool Completes(Struct schema, JArray listed)
     {
+        var editorNames = listed.Select(entry => (string?) entry["Name"]).ToArray();
         var at = 0;
-
-        for (var index = 0; index < schema.PropertyCount; index++)
+        foreach (var (index, property) in schema.Properties.OrderBy(pair => pair.Key))
         {
-            if (!schema.Properties.TryGetValue(index, out var property)) continue;
-
-            var found = false;
-
-            while (at < listed.Count)
-            {
-                var named = (string?) listed[at]["Name"];
-
-                at++;
-
-                if (named == property.Name)
-                {
-                    found = true;
-
-                    break;
-                }
-            }
-
-            if (!found) return false;
+            if (index >= schema.PropertyCount || property.Index != 0) continue;
+            while (at < editorNames.Length && editorNames[at] != property.Name) at++;
+            if (at == editorNames.Length) return false;
+            at++;
         }
-
         return true;
     }
 
@@ -260,14 +254,12 @@ public static class EngineSchema
 
             var width = (int?) one["ArraySize"] ?? 1;
 
-            var info = known.TryGetValue(named, out var existing)
-                ? existing
-                : new PropertyInfo(0, named, ReadType(one), width);
+            var type = known.TryGetValue(named, out var existing) ? existing.MappingType : ReadType(one);
 
             /* A fixed size array stands in as many places as it has elements */
             for (var slot = 0; slot < width; slot++)
             {
-                rebuilt[index + slot] = info;
+                rebuilt[index + slot] = new PropertyInfo(slot, named, type, width);
             }
 
             index += width;

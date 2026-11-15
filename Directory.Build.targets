@@ -1,4 +1,9 @@
 <Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'CUE4Parse'">
+    <Compile Remove="UE4/Assets/Exports/StaticMesh/MeshCardRepresentation.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Build/CUE4Parse/MeshCardRepresentation.cs" Link="UE4/Assets/Exports/StaticMesh/MeshCardRepresentation.cs" />
+  </ItemGroup>
+
   <!-- The submodule's CMake target writes into its own checkout. On macOS build
        its unchanged ACL sources with Apple's compiler into this repository's artifacts. -->
   <Import Project="Build/MacNatives.targets"

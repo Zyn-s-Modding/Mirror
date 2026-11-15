@@ -43,3 +43,30 @@ Dependencies\update_libraries.bat
 python .github/Licensing/main.py
 ```
 
+
+## Editor package mappings
+
+Mirror uses the profile's cooked mappings for game packages. For optional editor
+packages it looks for a second mapping beside that file. For example, a profile
+using `Fortnite-24.20-24939793-Android.usmap` loads
+`Fortnite-24.20-24939793-Android.editor.usmap` for the editor companion packages.
+Use editor mappings from the same build as the companion packages.
+
+The repository includes an extractor for the Win64 Unreal 5.1 registration
+layout used by the Fortnite 24.20 editor. Run it with Python 3.9 or later.
+
+```sh
+python3 Build/extract-editor-usmap.py \
+  /path/to/UnrealEditorFortnite-Win64-Shipping.exe \
+  /path/to/Fortnite-24.20-24939793-Android.usmap
+```
+
+Reload the profile after generating the sidecar. The extractor reports native
+registrations it cannot resolve. Use `--show-unresolved` to see their names.
+Mirror also reads custom serialization versions embedded in the sidecar.
+For a matching cooked build, `--cooked-output /path/to/build.usmap` writes a
+second mapping with editor-only fields filtered out and a matching editor
+sidecar. Select `build.usmap` in the profile to use the pair. For Fortnite
+24.20, use `GAME_UE5_1` with `PackageVersionUE5` set to `1009` in the profile.
+For other engine builds, supply matching editor mappings directly or use
+Reflection's `SchemaDump` commandlet with the matching editor.

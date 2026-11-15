@@ -1,5 +1,9 @@
 using System;
 using System.IO;
+using System.Threading;
+
+using CUE4Parse.FileProvider;
+using CUE4Parse.MappingsProvider;
 
 using CUE4Parse.FileProvider.Vfs;
 using CUE4Parse.UE4.Readers;
@@ -8,8 +12,23 @@ using CUE4Parse.Utils;
 
 namespace Mirror.Resources.Framework.Base;
 
-public class BaseProvider : AbstractVfsFileProvider
+public class BaseProvider : AbstractVfsFileProvider, IFileProvider
 {
+    private readonly AsyncLocal<ITypeMappingsProvider?> mappingsOverride = new();
+    TypeMappings? IFileProvider.MappingsForGame => (mappingsOverride.Value ?? MappingsContainer)?.MappingsForGame;
+
+    public IDisposable UseMappings(ITypeMappingsProvider? mappings)
+    {
+        var previous = mappingsOverride.Value;
+        mappingsOverride.Value = mappings;
+        return new MappingScope(() => mappingsOverride.Value = previous);
+    }
+
+    private sealed class MappingScope(Action restore) : IDisposable
+    {
+        public void Dispose() => restore();
+    }
+
     protected readonly DirectoryInfo WorkingDirectory;
     protected static readonly EnumerationOptions EnumerationOptions = new()
     {

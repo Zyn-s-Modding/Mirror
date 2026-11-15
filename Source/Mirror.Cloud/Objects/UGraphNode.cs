@@ -22,6 +22,7 @@ namespace Mirror.Cloud.Objects;
 public class UGraphNode : UObject
 {
     public UEdGraphPinReference?[] Pins = [];
+    private bool hasSerializedPins;
 
     /* An entry is at least a null flag, an owning node and a guid. Nothing else is needed from the
      * number than a bound loose enough to be certain and tight enough that a misread length is
@@ -56,6 +57,14 @@ public class UGraphNode : UObject
             }
 
             UEdGraphPin.SerializeAsOwningNode(Ar, ref Pins);
+            if (Ar.Position > validPos)
+            {
+                Ar.Position = start;
+                Pins = [];
+                return;
+            }
+
+            hasSerializedPins = true;
         }
         catch
         {
@@ -70,6 +79,8 @@ public class UGraphNode : UObject
     protected override void WriteJson(JsonWriter writer, JsonSerializer serializer)
     {
         base.WriteJson(writer, serializer);
+
+        if (!hasSerializedPins) return;
 
         writer.WritePropertyName(nameof(Pins));
         serializer.Serialize(writer, Pins);

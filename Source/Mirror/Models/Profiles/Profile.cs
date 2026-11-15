@@ -401,12 +401,6 @@ public class Profile : BaseProfileDisplay
 
                 CookedMappings = Provider.MappingsContainer;
 
-                var editorMappings = new FileUsmapTypeMappingsProvider(MappingFile, mappingsComparer);
-
-                EngineSchema.Apply(editorMappings.MappingsForGame, MappingFile, Version);
-
-                EditorMappings = editorMappings;
-
                 LoadedMappingsFile = MappingFile;
 
                 Log.Information($"Loaded Mappings: {MappingFile}");
@@ -422,6 +416,30 @@ public class Profile : BaseProfileDisplay
                 LoadedMappingsFile = null;
 
                 Log.Warning($"Couldn't read mappings \"{MappingFile}\": {exception.Message}");
+                return;
+            }
+
+            var editorMappingsFile = Path.ChangeExtension(MappingFile, ".editor.usmap");
+            try
+            {
+                if (File.Exists(editorMappingsFile))
+                {
+                    var editorMappings = new EditorUsmapMappings(editorMappingsFile, mappingsComparer);
+                    editorMappings.SupplyCustomVersionsTo(Provider.Versions);
+                    EditorMappings = editorMappings;
+                    Log.Information("Loaded editor mappings: {MappingsFile}", editorMappingsFile);
+                }
+                else
+                {
+                    var editorMappings = new FileUsmapTypeMappingsProvider(MappingFile, mappingsComparer);
+                    EngineSchema.Apply(editorMappings.MappingsForGame, MappingFile, Version);
+                    EditorMappings = editorMappings;
+                }
+            }
+            catch (Exception exception)
+            {
+                EditorMappings = null;
+                Log.Warning(exception, "Couldn't read editor mappings for {MappingsFile}", MappingFile);
             }
         }
     }
