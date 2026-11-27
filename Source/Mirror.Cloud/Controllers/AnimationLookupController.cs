@@ -3,6 +3,7 @@ using CUE4Parse.Utils;
 
 using Microsoft.AspNetCore.Mvc;
 
+using Mirror.Cloud.Objects;
 using Mirror.Resources.Framework.Base;
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
@@ -65,14 +66,9 @@ public partial class CloudApiController
     /* Every file in the profile called Name, that reads back as an animation sequence */
     private static void CollectByName(BaseProfile profile, string name, List<string> matches)
     {
-        var suffix = "/" + name + ".uasset";
-
-        foreach (var file in profile.Provider.Files.Keys)
+        /* The packages with that name, looked up rather than found by reading every file mounted */
+        foreach (var path in PackagePathIndex.For(profile.Provider).Named(name))
         {
-            if (!file.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) continue;
-
-            var path = file.SubstringBeforeLast('.');
-
             if (matches.Contains(path, StringComparer.OrdinalIgnoreCase)) continue;
 
             /* Named right and still not the thing: a mesh, a montage, a blueprint. Only what reads

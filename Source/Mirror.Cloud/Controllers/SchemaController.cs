@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Mirror.Cloud.Objects;
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 /* Schema                                                                                                                           */
@@ -24,18 +25,27 @@ public partial class CloudApiController
 
         var provider = profile.Provider;
 
+        /* Opened before the editor's layout is turned on, so only this package reads with it and
+         * anything it reaches for is read the way the game wrote it (see HandleRawExport) */
+        var editorAsset = FindEditorCompanion(path, provider);
+        if (editorAsset is null) return NotFoundResponse;
+
+        /* Each read says whether it broke and where, the way the export answer flags it */
+        CompanionRead read;
+
         using (provider.UseMappings(EditorSchemaFor(provider)))
         {
-            var editorAsset = FindEditorCompanion(path, provider);
-            if (editorAsset is null) return NotFoundResponse;
-
-            return new JsonResult(editorAsset.GetExports().Select(one => new
-            {
-                name = one.Name,
-                type = one.ExportType,
-                properties = one.Properties.Select(held => held.Name.Text).ToArray()
-            }).ToArray());
+            read = CompanionRead.Of(editorAsset);
         }
+
+        return new JsonResult(read.Exports.Select(one => new
+        {
+            name = one.Name,
+            type = one.ExportType,
+            properties = one.Properties.Select(held => held.Name.Text).ToArray(),
+            readFailed = read.Failed.ContainsKey(one),
+            failedInProperties = read.Failed.TryGetValue(one, out var inProperties) && inProperties
+        }).ToArray());
     }
 
     [HttpGet("schema")]

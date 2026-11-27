@@ -1,6 +1,7 @@
 using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Exports.EdGraph;
 using CUE4Parse.UE4.Assets.Readers;
+using CUE4Parse.UE4.Exceptions;
 using CUE4Parse.UE4.Versions;
 
 using Newtonsoft.Json;
@@ -24,61 +25,43 @@ public class UGraphNode : UObject
     public UEdGraphPinReference?[] Pins = [];
     private bool hasSerializedPins;
 
-    /* An entry is at least a null flag, an owning node and a guid. Nothing else is needed from the
-     * number than a bound loose enough to be certain and tight enough that a misread length is
-     * refused before it is turned into an allocation. */
-    private const int SmallestPin = 16;
+    private bool incompleteProperties;
 
     public override void Deserialize(FAssetArchive Ar, long validPos)
     {
-        base.Deserialize(Ar, validPos);
-
-        if (FBlueprintsObjectVersion.Get(Ar) < FBlueprintsObjectVersion.Type.EdGraphPinOptimized)
+        var start = Ar.Position;
+        try
         {
+            base.Deserialize(Ar, validPos);
+        }
+        catch (Exception exception) when (Ar.HasUnversionedProperties &&
+            exception is (ParserException or ArgumentException or IndexOutOfRangeException or EndOfStreamException))
+        {
+            incompleteProperties = true;
+            if (!ReadPins(Ar, start, -1, validPos)) throw;
             return;
         }
 
-        var start = Ar.Position;
+        var propertiesEnd = Ar.Position;
+        if (!ReadPins(Ar, start, propertiesEnd, validPos)) Ar.Position = propertiesEnd;
+    }
 
-        /* Nothing written after the properties is a node that was saved without its pins */
-        if (start >= validPos) return;
-
-        try
-        {
-            /* Read ahead of the array itself, so a length that could not be one is turned down
-             * before it becomes an allocation of that size */
-            var count = Ar.Read<int>();
-
-            Ar.Position = start;
-
-            if (count < 0 || (long) count * SmallestPin > validPos - start)
-            {
-                return;
-            }
-
-            UEdGraphPin.SerializeAsOwningNode(Ar, ref Pins);
-            if (Ar.Position > validPos)
-            {
-                Ar.Position = start;
-                Pins = [];
-                return;
-            }
-
-            hasSerializedPins = true;
-        }
-        catch
-        {
-            /* Whatever follows the properties here is not a pin array. Put the read back where it
-             * started so the export is left as it would have been. */
-            Ar.Position = start;
-
-            Pins = [];
-        }
+    private bool ReadPins(FAssetArchive archive, long start, long propertiesEnd, long end)
+    {
+        if (FBlueprintsObjectVersion.Get(archive) < FBlueprintsObjectVersion.Type.EdGraphPinOptimized) return false;
+        hasSerializedPins = GraphPinReader.TryRead(archive, start, propertiesEnd, end, GetPathName(), out Pins);
+        return hasSerializedPins;
     }
 
     protected override void WriteJson(JsonWriter writer, JsonSerializer serializer)
     {
         base.WriteJson(writer, serializer);
+
+        if (incompleteProperties)
+        {
+            writer.WritePropertyName("EditorPropertiesIncomplete");
+            writer.WriteValue(true);
+        }
 
         if (!hasSerializedPins) return;
 

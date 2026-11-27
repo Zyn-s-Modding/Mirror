@@ -37,6 +37,15 @@ public partial class CloudApiController
         /* Put down against the base every graph node is built on, which is where the search for a
          * reader ends up for all of them, so one registration covers every kind of node. */
         ObjectTypeRegistry.RegisterClass("EdGraphNode", typeof(UGraphNode));
+
+        foreach (var type in new[]
+        {
+            "NiagaraDataInterfaceCurve", "NiagaraDataInterfaceVector2DCurve", "NiagaraDataInterfaceVectorCurve",
+            "NiagaraDataInterfaceVector4Curve", "NiagaraDataInterfaceColorCurve"
+        })
+        {
+            ObjectTypeRegistry.RegisterClass(type, typeof(UNiagaraCurve));
+        }
     }
 
     /* The mesh's DNA, as the bytes RigLogic reads. Cooked packages keep the behavior layer and

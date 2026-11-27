@@ -1,5 +1,7 @@
 UpgradeLog.htm
 
+*.DS_Store
+__pycache__/
 *.com
 *.class
 *.dll

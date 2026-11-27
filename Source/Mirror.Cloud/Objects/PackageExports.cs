@@ -1,5 +1,6 @@
 using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Exports.ControlRig;
+using CUE4Parse.UE4.Assets.Exports.Material;
 using CUE4Parse.UE4.Objects.ControlRig;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -13,6 +14,13 @@ internal static class PackageExports
 
     private static JObject Serialize(UObject export, JsonSerializer serializer)
     {
+        /* The compiled shader maps are the bulk of a material's answer and nothing on the editor
+         * side reads them: it builds the material from its graph and compiles its own. Dropped
+         * before the material is written rather than cut out after, so they are never turned into
+         * json in the first place. The package was read for this one request, so nothing else sees
+         * the cleared list. */
+        if (export is UMaterialInterface material) material.LoadedMaterialResources?.Clear();
+
         var data = JObject.FromObject(export, serializer);
         if (export is URigHierarchy { Elements: { } elements } hierarchy && data["Elements"] is JArray fields)
         {
@@ -44,7 +52,21 @@ internal static class PackageExports
         return data;
     }
 
-    public static void Merge(JArray cooked, IEnumerable<UObject> editorExports, string packageName, JsonSerializer serializer)
+    /* failed: the companion exports whose read threw, and whether it threw in their properties.
+     * editorLayoutKnown: whether the companion was read with the editor's own layout.
+     *
+     * A runtime object the cooked package already decoded holds every value the game changed on
+     * it, since a cooked object is written as its differences from the class default. A companion
+     * read with a layout that doesn't describe it, because no editor layout is known for this
+     * build, or because its read broke while going through its properties, numbers those same
+     * properties against the wrong slots. What it adds to the cooked copy is then noise (a
+     * script's UsageId that is its version guid one byte along, a warmup time of 7e-15), so the
+     * cooked copy is kept as it is. Objects only the companion has are still added, flagged.
+     *
+     * rules: which classes and fields merge some other way, from the game data (GameData/Engine.json
+     * and the game's own file), so no class is named here. */
+    public static void Merge(JArray cooked, IEnumerable<UObject> editorExports, string packageName, JsonSerializer serializer,
+        IReadOnlyDictionary<UObject, bool>? failed, bool editorLayoutKnown, CompanionMergeRules rules)
     {
         var byPath = cooked.OfType<JObject>().ToLookup(ObjectPath, StringComparer.OrdinalIgnoreCase);
         foreach (var editor in editorExports)
@@ -54,9 +76,17 @@ internal static class PackageExports
             var cookedObject = byPath[path].FirstOrDefault(entry => (string?) entry["Type"] == editor.ExportType);
             var splitData = false;
 
+            var readFailed = false;
+            var failedInProperties = false;
+            if (failed is not null && failed.TryGetValue(editor, out var inProperties))
+            {
+                readFailed = true;
+                failedInProperties = inProperties;
+            }
+
             // A companion may store the extra fields in a separate <Object>EditorOnlyData export.
-            const string suffix = "EditorOnlyData";
-            if (cookedObject is null && editor.Name.EndsWith(suffix, StringComparison.Ordinal))
+            var suffix = rules.EditorOnlyDataSuffix;
+            if (cookedObject is null && !string.IsNullOrEmpty(suffix) && editor.Name.EndsWith(suffix, StringComparison.Ordinal))
             {
                 cookedObject = byPath[path[..^suffix.Length]].SingleOrDefault();
                 splitData = cookedObject is not null;
@@ -64,13 +94,33 @@ internal static class PackageExports
 
             if (cookedObject is null)
             {
+                if (readFailed) FlagFailedRead(data, failedInProperties);
+
+                /* An object only the companion has is all there is of it, so it goes in as read,
+                 * less the fields known to come out wrong from a read without the editor layout
+                 * (a Niagara script's UsageId, see GameData/Engine.json). Left out, each takes the
+                 * class default. */
+                if (!editorLayoutKnown && rules.UnreliableWithoutEditorLayout.TryGetValue(editor.ExportType, out var unreliable)
+                    && data["Properties"] is JObject unreliableProperties)
+                {
+                    foreach (var field in unreliable) unreliableProperties.Remove(field);
+                }
+
                 cooked.Add(data);
                 continue;
             }
 
-            if ((string?) cookedObject["Type"] == "BuildingTextureData") continue;
+            if ((string?) cookedObject["Type"] is { } cookedType && rules.SkipTypes.Contains(cookedType)) continue;
 
-            if (data["Properties"] is JObject editorProperties)
+            var misaligned = failedInProperties || !editorLayoutKnown && cookedObject["Properties"] is JObject { Count: > 0 };
+
+            if (readFailed) FlagFailedRead(cookedObject, failedInProperties);
+
+            if (misaligned)
+            {
+                cookedObject["EditorCompanionIgnored"] = true;
+            }
+            else if (data["Properties"] is JObject editorProperties)
             {
                 var target = cookedObject["Properties"] as JObject;
                 if (target is null)
@@ -78,20 +128,31 @@ internal static class PackageExports
                     cookedObject["Properties"] = target = new JObject();
                 }
 
-                var replaceProperties = splitData || editor.ExportType is "NiagaraValidationRuleSet";
-                MergeFields(target, editorProperties, replaceProperties);
+                var replaceProperties = splitData || rules.ReplacePropertiesTypes.Contains(editor.ExportType);
+                MergeFields(target, editorProperties, replaceProperties, rules);
             }
 
             // Native payloads such as graph pins can be stored outside the reflected properties.
+            // After a misaligned property read the native data behind it was read from the wrong
+            // place too, except for pins, which are found by searching for them rather than by
+            // following on from the properties.
             foreach (var field in data.Properties())
             {
+                if (misaligned && field.Name != "Pins") continue;
                 if (!cookedObject.ContainsKey(field.Name)) cookedObject.Add(field.Name, field.Value.DeepClone());
             }
         }
         RemapLocalReferences(cooked, packageName);
     }
 
-    private static void MergeFields(JObject cooked, JObject editor, bool replace)
+    /* Said on the export itself, so a reader can tell a short object from a whole one */
+    private static void FlagFailedRead(JObject export, bool inProperties)
+    {
+        export["EditorReadFailed"] = true;
+        if (inProperties) export["EditorPropertiesIncomplete"] = true;
+    }
+
+    private static void MergeFields(JObject cooked, JObject editor, bool replace, CompanionMergeRules rules)
     {
         foreach (var field in editor.Properties())
         {
@@ -102,15 +163,12 @@ internal static class PackageExports
             else if (existing is JObject cookedStruct && field.Value is JObject editorStruct
                      && !cookedStruct.ContainsKey("ObjectPath") && !editorStruct.ContainsKey("ObjectPath"))
             {
-                MergeFields(cookedStruct, editorStruct, false);
+                MergeFields(cookedStruct, editorStruct, false, rules);
             }
-            else if (field.Name == "VersionData" && existing is JArray cookedVersions && field.Value is JArray editorVersions)
+            else if (rules.ArrayKeys.TryGetValue(field.Name, out var arrayKey) && existing is JArray cookedEntries && field.Value is JArray editorEntries)
             {
-                MergeByIdentity(cookedVersions, editorVersions, VersionId, appendUnkeyed: cookedVersions.Count == 0);
-            }
-            else if (field.Name == "EmitterHandles" && existing is JArray cookedHandles && field.Value is JArray editorHandles)
-            {
-                MergeByIdentity(cookedHandles, editorHandles, entry => (string?) entry["Id"], appendUnkeyed: false);
+                MergeByIdentity(cookedEntries, editorEntries, entry => entry.SelectToken(arrayKey.Key) is JValue key ? (string?) key : null,
+                    appendUnkeyed: arrayKey.AppendUnkeyedWhenEmpty && cookedEntries.Count == 0, rules);
             }
             else if (existing is JArray cookedReferences && field.Value is JArray editorReferences)
             {
@@ -144,7 +202,7 @@ internal static class PackageExports
         }
     }
 
-    private static void MergeByIdentity(JArray cooked, JArray editor, Func<JObject, string?> identity, bool appendUnkeyed)
+    private static void MergeByIdentity(JArray cooked, JArray editor, Func<JObject, string?> identity, bool appendUnkeyed, CompanionMergeRules rules)
     {
         var existing = cooked.OfType<JObject>().ToLookup(identity, StringComparer.OrdinalIgnoreCase);
         foreach (var entry in editor.OfType<JObject>())
@@ -153,7 +211,7 @@ internal static class PackageExports
             var target = id is null ? null : existing[id].FirstOrDefault();
             if (target is not null)
             {
-                MergeFields(target, entry, false);
+                MergeFields(target, entry, false, rules);
             }
             else if (id is not null || appendUnkeyed)
             {
@@ -161,8 +219,6 @@ internal static class PackageExports
             }
         }
     }
-
-    private static string? VersionId(JObject entry) => (string?) (entry["Version"] as JObject)?["VersionGuid"];
 
     private static void RemapLocalReferences(JArray exports, string packageName)
     {

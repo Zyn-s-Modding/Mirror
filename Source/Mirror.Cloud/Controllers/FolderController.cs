@@ -2,6 +2,7 @@ using CUE4Parse.Utils;
 
 using Microsoft.AspNetCore.Mvc;
 
+using Mirror.Cloud.Objects;
 using Mirror.Resources.Framework.Base;
 
 /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
@@ -41,13 +42,13 @@ public partial class CloudApiController
         var hits = new List<string>();
         var total = 0;
 
-        foreach (var file in profile.Provider.Files.Keys)
+        /* Packages only, already without their extension, and under the scope found by a search
+         * rather than by reading every file mounted */
+        var index = PackagePathIndex.For(profile.Provider);
+        IEnumerable<string> candidates = scope is null ? index.Paths : index.StartingWith(scope);
+
+        foreach (var file in candidates)
         {
-            if (!file.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) &&
-                !file.EndsWith(".umap", StringComparison.OrdinalIgnoreCase)) continue;
-
-            if (scope is not null && !file.StartsWith(scope, StringComparison.OrdinalIgnoreCase)) continue;
-
             /* Every term has to read somewhere in the path, so "pickaxe assassin" finds the one
              * asset rather than everything either word appears in */
             var matched = true;
@@ -65,7 +66,7 @@ public partial class CloudApiController
 
             total++;
 
-            if (hits.Count < limit) hits.Add(file.SubstringBeforeLast('.'));
+            if (hits.Count < limit) hits.Add(file);
         }
 
         return new JsonResult(new
@@ -124,15 +125,12 @@ public partial class CloudApiController
     {
         var prefix = folder + "/";
 
-        foreach (var file in provider.Files.Values)
+        /* Only the paths under the folder, found in the sorted index rather than by reading every
+         * file mounted */
+        foreach (var packagePath in PackagePathIndex.For(provider).StartingWith(prefix))
         {
-            if (file is null || !file.IsUePackage) continue;
-
-            var packagePath = file.PathWithoutExtension;
-
             /* Editor-only side files ("Foo.o.uasset") are not assets of their own */
             if (packagePath.EndsWith(".o", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!packagePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
 
             /* One package is several mounted files, so the path is what gets deduplicated */
             if (seen.Add(packagePath)) paths.Add(packagePath);

@@ -107,7 +107,21 @@ public partial class CloudApiController
     {
         if (!IsBaseProfileReady || MainProfile is null) return NotInitializedResponse;
 
-        if (string.IsNullOrWhiteSpace(mapping)) mapping = DefaultCurveMapping;
+        /* Named by the game data of the build asked about (or the main one) when the caller names none */
+        if (string.IsNullOrWhiteSpace(mapping))
+        {
+            var asked = RouteBuild(out var routeError);
+            if (routeError is not null) return routeError;
+
+            mapping = DefaultCurveMapping(asked ?? MainProfile);
+        }
+
+        if (string.IsNullOrWhiteSpace(mapping)) return BadRequest(new
+        {
+            errorCode = "cloud.curvemapping.no_mapping",
+            errorMessage = "No curve mapping named, and this game's data names none (curveMapping in GameData)",
+            numericErrorCode = 1005
+        });
 
         var path = mapping.SubstringBefore('.');
         var profile = FindBaseProfileForPath(path, found: out var found);

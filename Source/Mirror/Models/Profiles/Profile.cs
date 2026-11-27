@@ -27,7 +27,6 @@ using System.Text.RegularExpressions;
 
 using Serilog;
 
-using Mirror.API.UEDB.API.Responses;
 using Mirror.Extensions;
 using Mirror.Models.Profiles.Display;
 using Mirror.Plugins;
@@ -40,8 +39,8 @@ using Mirror.Resources.Framework.CUEParse;
 using Mirror.Plugins.OnDemand;
 using Mirror.Resources.Migration;
 using Mirror.Windows;
-using CUE4Parse.MappingsProvider.Usmap;
 using Mirror.Cloud.Objects;
+using Mirror.Cloud.Objects.EditorMappings;
 
 namespace Mirror.Models.Profiles;
 
@@ -171,7 +170,11 @@ public class Profile : BaseProfileDisplay
         {
             await Task.Run(() => SetLanguage(Settings.Application.GameLanguage), cancellationToken);
             await Task.Run(() => Provider.LoadVirtualPaths(), cancellationToken);
-            
+
+            /* Engine plugins (Niagara, Paper2D ...) ship no plugin file, so their mounts come from where their content is */
+            var unnamedMounts = await Task.Run(() => Provider.AddUnnamedPluginMounts(), cancellationToken);
+            Log.Information($"{Name}: {Provider.VirtualPaths.Count} plugin mount(s), {unnamedMounts} of them found from content folders");
+
             cancellationToken.ThrowIfCancellationRequested();
         }
         
@@ -266,9 +269,10 @@ public class Profile : BaseProfileDisplay
     {
         if (ArchiveDirectory.Length != 0)
         {
-            /* Fortnite ships off ue5-main, so a build can carry a layout from after the engine version
-             * it reports. 24.20 writes the bulk data map that UE 5.2 added while its custom versions
-             * are still 5.1's, and reading it as 5.2 outright pulls in changes it has not got. */
+            /* A build cut from an engine's main branch can carry a package layout from after the
+             * engine version it reports, such as a bulk data map from the next version while its custom
+             * versions are still this one's, and reading it as the next version outright pulls in
+             * changes it has not got. A profile can name the package version on its own for that. */
             var packageVersion = PackageVersionUE5 > 0
                 ? new FPackageFileVersion((int) EUnrealEngineObjectUE4Version.AUTOMATIC_VERSION, PackageVersionUE5)
                 : default;
@@ -314,7 +318,7 @@ public class Profile : BaseProfileDisplay
         if (Provider is not null)
         {
             await Provider.SubmitKeyAsync(ZERO_GUID, Encryption.MainAESKey);
-            Log.Information($"Submitted AES Key: {Encryption.MainAESKey}");
+            Log.Information("Submitted the primary archive key");
             
             cancellationToken.ThrowIfCancellationRequested();
             
@@ -329,7 +333,7 @@ public class Profile : BaseProfileDisplay
                         cancellationToken.ThrowIfCancellationRequested();
                         
                         await Provider.SubmitKeyAsync(vfs.EncryptionKeyGuid, extraKey.AESKey);
-                        Log.Information($"Submitted Dynamic AES Key: {extraKey.AESKey}");
+                        Log.Information("Submitted an archive key for {Archive}", vfs.Name);
                     }
                 }
             }
@@ -354,14 +358,21 @@ public class Profile : BaseProfileDisplay
             return;
         }
 
-        MappingsResponse? mapping = null;
-        try
+        /* What the game publishes for its current build, asked of this profile's own game plugins
+         * (IOnlineMappingsPlugin) so one game's mappings are never handed to another */
+        string? onlineMappings = null;
+        foreach (var plugin in Plugins.OfType<IOnlineMappingsPlugin>())
         {
-            mapping = await API.UEDB.Globals.API.FetchMappingAsync(token: cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning($"Failed to fetch online mappings {ex.Message}");
+            try
+            {
+                onlineMappings = await plugin.FetchMappingsAsync(this, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Warning($"{plugin.Name}: failed to fetch online mappings {ex.Message}");
+            }
+
+            if (!string.IsNullOrEmpty(onlineMappings)) break;
         }
 
         if (Provider is null) return;
@@ -375,7 +386,7 @@ public class Profile : BaseProfileDisplay
 
         if (string.IsNullOrEmpty(MappingFile) || !File.Exists(MappingFile))
         {
-            MappingFile = mapping is { LocalPath: not null } ? mapping.LocalPath : GetLocallyRecentCreatedMappings();
+            MappingFile = onlineMappings;
         }
         
         cancellationToken.ThrowIfCancellationRequested();
@@ -397,7 +408,7 @@ public class Profile : BaseProfileDisplay
             var mappingsComparer = StringComparer.Ordinal;
             try
             {
-                Provider.MappingsContainer = new FileUsmapTypeMappingsProvider(MappingFile, mappingsComparer);
+                Provider.MappingsContainer = new UsmapMappings(MappingFile, mappingsComparer);
 
                 CookedMappings = Provider.MappingsContainer;
 
@@ -413,6 +424,7 @@ public class Profile : BaseProfileDisplay
 
                 CookedMappings = null;
                 EditorMappings = null;
+                HasEditorLayout = false;
                 LoadedMappingsFile = null;
 
                 Log.Warning($"Couldn't read mappings \"{MappingFile}\": {exception.Message}");
@@ -420,30 +432,88 @@ public class Profile : BaseProfileDisplay
             }
 
             var editorMappingsFile = Path.ChangeExtension(MappingFile, ".editor.usmap");
+
+            await BuildEditorMappingsFromUefn(MappingFile, editorMappingsFile, cancellationToken);
+
             try
             {
                 if (File.Exists(editorMappingsFile))
                 {
-                    var editorMappings = new EditorUsmapMappings(editorMappingsFile, mappingsComparer);
+                    var editorMappings = new UsmapMappings(editorMappingsFile, mappingsComparer);
                     editorMappings.SupplyCustomVersionsTo(Provider.Versions);
+
+                    /* A type the editor binaries didn't describe (a plugin built apart, a record that
+                     * couldn't be read) reads the way the game wrote it rather than not at all */
+                    var filled = 0;
+                    if (CookedMappings?.MappingsForGame is { } cooked && editorMappings.MappingsForGame is { } editor)
+                    {
+                        foreach (var (typeName, type) in cooked.Types) if (editor.Types.TryAdd(typeName, type)) filled++;
+                        foreach (var (enumName, members) in cooked.Enums) editor.Enums.TryAdd(enumName, members);
+                    }
+
                     EditorMappings = editorMappings;
-                    Log.Information("Loaded editor mappings: {MappingsFile}", editorMappingsFile);
+                    HasEditorLayout = true;
+                    Log.Information("Loaded editor mappings: {MappingsFile} ({Filled} type(s) only the game mappings have)", editorMappingsFile, filled);
                 }
                 else
                 {
-                    var editorMappings = new FileUsmapTypeMappingsProvider(MappingFile, mappingsComparer);
-                    EngineSchema.Apply(editorMappings.MappingsForGame, MappingFile, Version);
+                    var editorMappings = new UsmapMappings(MappingFile, mappingsComparer);
+                    HasEditorLayout = EngineSchema.Apply(editorMappings.MappingsForGame, MappingFile, Version);
                     EditorMappings = editorMappings;
                 }
             }
             catch (Exception exception)
             {
                 EditorMappings = null;
+                HasEditorLayout = false;
                 Log.Warning(exception, "Couldn't read editor mappings for {MappingsFile}", MappingFile);
             }
         }
     }
     
+    /* A build that ships UEFN carries the editor's own layout for every class in its editor
+     * binaries. Without an .editor.usmap or engine schema for it, Mirror reads that layout out of
+     * them into <mappings>.editor.usmap (EditorMappingsBuilder) and keeps it there, stamped with
+     * the binaries it came from, so the next start reuses it until the editor changes. Run off the
+     * caller's thread: the first build reads two large binaries and takes about a minute. */
+    private async Task BuildEditorMappingsFromUefn(string mappingFile, string editorMappingsFile, CancellationToken cancellationToken)
+    {
+        if (EditorMappingsBuilder.IsHandMade(editorMappingsFile)) return;
+        if (!File.Exists(editorMappingsFile) && EngineSchema.ExistsFor(mappingFile, Version)) return;
+
+        var images = EditorMappingsBuilder.FindEditorImages(ArchiveDirectory);
+        if (images.Count == 0) return;
+
+        if (EditorMappingsBuilder.IsCurrent(editorMappingsFile, images))
+        {
+            Log.Information("Editor mappings built from UEFN are current: {0}", editorMappingsFile);
+            return;
+        }
+
+        Log.Information("Building editor mappings from UEFN ({0}) into {1}",
+            string.Join(", ", images.Select(Path.GetFileName)), editorMappingsFile);
+        UpdateStatus("Building Editor Mappings from UEFN");
+
+        try
+        {
+            var outcome = await Task.Run(() => EditorMappingsBuilder.Build(images, editorMappingsFile, cancellationToken), cancellationToken);
+            Log.Information("Built editor mappings from UEFN in {0:F1}s: {1} types, {2} enums, {3} unresolved references",
+                outcome.Elapsed.TotalSeconds, outcome.Types, outcome.Enums, outcome.Unresolved);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            Log.Warning(exception, "Couldn't build editor mappings from UEFN, so editor only properties will read short");
+        }
+        finally
+        {
+            UpdateStatus("Loading Files");
+        }
+    }
+
     /* Only the two things worth comparing out of what a build writes about itself */
     private class FBuildVersion
     {
@@ -517,39 +587,6 @@ public class Profile : BaseProfileDisplay
         return found.Success && long.TryParse(found.Groups[1].Value, out var changelist) ? changelist : -1;
     }
 
-    private static string? GetLocallyRecentCreatedMappings()
-    {
-        if (!UEDBMappingsFolder.Exists)
-        {
-            return null;
-        }
-        
-        var usmapFiles = UEDBMappingsFolder.GetFiles("*.usmap");
-
-        if (usmapFiles.Length <= 0)
-        {
-            return null;
-        }
-
-        /* Newest by the build it came from, not by when the file landed here.
-         *
-         * A folder of these is usually fetched in one go, so every file carries the same creation
-         * time and picking the greatest of those picks whichever the disk happened to hand back
-         * first. That is a mappings file from some older build read against today's packages, and
-         * a class that has gained a property since counts one short from that property onwards:
-         * every number after it lands on the entry before the one it meant, quietly, for every
-         * asset of every type that uses the class.
-         *
-         * The name carries the changelist it was taken at, and a changelist only goes up. Where a
-         * name does not say, the file's own time is all there is to go on. */
-        return usmapFiles
-            .OrderByDescending(ChangelistOf)
-            .ThenByDescending(file => file.LastWriteTimeUtc)
-            .ThenByDescending(file => file.CreationTimeUtc)
-            .First()
-            .FullName;
-    }
-    
     private async Task LoadAssetRegistries(CancellationToken cancellationToken = default)
     {
         var assetRegistries = Provider.Files.Where(x => x.Key.Contains("AssetRegistry", StringComparison.OrdinalIgnoreCase)).ToArray();

@@ -44,29 +44,33 @@ python .github/Licensing/main.py
 ```
 
 
+## CUE4Parse changes
+
+Mirror never edits the CUE4Parse submodule. Its changes live in `Build/CUE4Parse`, each file at
+the path it has inside CUE4Parse, and replace or add to the upstream files when CUE4Parse builds.
+See [Build/CUE4Parse/README.md](Build/CUE4Parse/README.md). After updating the submodule, run
+`bash Build/cue4parse-overrides.sh` to see what each override changes against upstream.
+
+## Game data
+
+What Mirror knows about one game (Fortnite's curve mapping, widget tree sources and additive base
+poses) and the merge rules for engine classes are data in `Source/Mirror.Cloud/GameData`, not code.
+A file of the same name in a `GameData` folder inside Mirror's data folder is merged over the
+built-in one. See [Source/Mirror.Cloud/GameData/README.md](Source/Mirror.Cloud/GameData/README.md).
+
 ## Editor package mappings
 
 Mirror uses the profile's cooked mappings for game packages. For optional editor
-packages it looks for a second mapping beside that file. For example, a profile
-using `Fortnite-24.20-24939793-Android.usmap` loads
-`Fortnite-24.20-24939793-Android.editor.usmap` for the editor companion packages.
-Use editor mappings from the same build as the companion packages.
+packages it looks for a second mapping beside that file: a profile using
+`Game.usmap` loads `Game.editor.usmap` for the editor companion packages. Use
+editor mappings from the same build as the companion packages.
 
-The repository includes an extractor for the Win64 Unreal 5.1 registration
-layout used by the Fortnite 24.20 editor. Run it with Python 3.9 or later.
+When a build ships its editor beside the game (`<Project>/Binaries/Win64/UnrealEditor*`),
+Mirror makes that file itself the first time the profile loads. It reads the
+reflected types out of the editor binaries without loading or running them, and
+works out from the binaries how their tables are laid out, so it isn't tied to
+one engine version. The result is reused until the binaries change.
 
-```sh
-python3 Build/extract-editor-usmap.py \
-  /path/to/UnrealEditorFortnite-Win64-Shipping.exe \
-  /path/to/Fortnite-24.20-24939793-Android.usmap
-```
-
-Reload the profile after generating the sidecar. The extractor reports native
-registrations it cannot resolve. Use `--show-unresolved` to see their names.
-Mirror also reads custom serialization versions embedded in the sidecar.
-For a matching cooked build, `--cooked-output /path/to/build.usmap` writes a
-second mapping with editor-only fields filtered out and a matching editor
-sidecar. Select `build.usmap` in the profile to use the pair. For Fortnite
-24.20, use `GAME_UE5_1` with `PackageVersionUE5` set to `1009` in the profile.
-For other engine builds, supply matching editor mappings directly or use
-Reflection's `SchemaDump` commandlet with the matching editor.
+An `.editor.usmap` put there by hand is always used as it is. For a build without
+its editor, dump one with Reflection's `SchemaDump` commandlet in the matching
+editor.

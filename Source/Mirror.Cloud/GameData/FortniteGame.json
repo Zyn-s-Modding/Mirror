@@ -1,0 +1,99 @@
+// What Mirror knows about Fortnite (the FortniteGame project) that its files don't say themselves.
+// Merged over Engine.json for every build whose files belong to FortniteGame. See README.md.
+{
+  "companionMerge": {
+    // BuildingTextureData is served straight off the cooked export: its texture and material
+    // references are the ones callers resolve against, and the editor companion names the same
+    // slots the way the editor saw them.
+    "skipTypes": [ "BuildingTextureData" ]
+  },
+
+  // The asset mapping an older head's facial curves to the current rig, used for DNA backports and
+  // curve expressions when the caller names none.
+  "curveMapping": "/Game/Characters/Player/Common/Fortnite_Base_Head/Facials/CurveMappings/FN_LegacyTo3L_Main_Mapping",
+
+  // Assets holding widget trees of widgets that were only ever cooked inside them.
+  "widgetTreeSources": [ "/Game/Athena/HUD/AthenaHUD" ],
+
+  // What an additive animation was made over, for the ones that no longer say.
+  "additiveBasePoses": {
+    // The animation an additive was taken from, put beside it under its name plus this.
+    "coreSuffix": "_Core",
+    // Where an aim offset's name stops naming the pose it turns: "M_GoingCommando_AO_RU_45" turns "M_GoingCommando".
+    "aimOffsetMarker": "_AO",
+    // The body every other body variant (a name ending in _C plus two letters) is built over.
+    "baseBody": "CMM",
+
+    // Lists of poses the rules below can name instead of spelling the paths out.
+    "poseSets": {
+      "AR_NonTargeted": [
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/AssaultRifle/AR_NonTargeted_Pose_CMM",
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_AssaultRifle_NonTargeted"
+      ],
+      "AR_Hip_NonTargeted": [
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_AssaultRifle_HipNonTargeted"
+      ],
+      "AR_Targeted": [
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_AssaultRifle_Targeted"
+      ],
+      "Launcher": [
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/Launcher_CMM"
+      ],
+      "Rifle": [
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/Rifle_NonTargeted_CMM"
+      ],
+      "Pistol": [
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_Pistol_HF"
+      ],
+      "Pistol_Targeted": [
+        "FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_Pistol_DS"
+      ]
+    },
+
+    // Matched against the sequence's name, first match wins, so anything more particular goes above
+    // whatever is broader. Each names the poses to try in order (a path, or a set above), and the first
+    // one the build actually has is used.
+    "rules": [
+      { "pattern": "NoWep_Crouch2Idle*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayerFN/Poses/NoWepBasePose/NoWep_BasePose_Relaxed"] },
+      { "pattern": "NoWep_Idle2Crouch*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayerFN/Poses/NoWepBasePose/Crouch_NoWep_BasePose_Relaxed"] },
+      { "pattern": "Idle_Noise_SneakySnowman", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_NoWep_Relaxed"] },
+      { "pattern": "Idle_Noise", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_NoWep_Relaxed"] },
+      { "pattern": "CantDoIt", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_NoWep_Relaxed"] },
+      { "pattern": "CantDoIt_Neutral", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_NoWep_Relaxed"] },
+      { "pattern": "FromStanding_From*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_NoWep_Relaxed"] },
+      { "pattern": "FromStanding_InFront*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/M_NoWep_Relaxed"] },
+      { "pattern": "Idle_Noise_AR_Downsights", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/AssaultRifle/AR_NonTargeted_Pose_CMM"] },
+      { "pattern": "Idle_Noise_ConsumableLarge_CMM", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/ConsumableLarge/ConsumableLarge_Pose_CMM"] },
+      { "pattern": "ConsumableSmall_IdleNoise_CMM", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Combat/Gadgets/Medium/Male/ConsumableSmall/ConsumableSmall_Pose_CMM"] },
+      { "pattern": "AssaultRifle_Core_Relaxed_IdleNoise", "poses": ["FortniteGame/Plugins/GameFeatures/SharedWeaponAnims/Content/Poses/RedDot_AR/AssaultRifle_Core_RedDot_Relaxed"] },
+      { "pattern": "ButterflyLook_AO_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Combat/Gadgets/Medium/Male/GhostRock/GhostRock_Base_Pose_CMM"] },
+      { "pattern": "Pistol_Fang_NonTargeted_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/AO/Pistol_Fang_Pose_NonTargeted"] },
+      { "pattern": "Pistol_NonTargeted_*", "poses": ["Pistol"] },
+      { "pattern": "Pistol_Zapper_Fire_*", "poses": ["Pistol"] },
+      { "pattern": "PistolAuto_Fire", "poses": ["Pistol"] },
+      { "pattern": "Pistol_Revolver_Fire_CMM", "poses": ["Pistol"] },
+      { "pattern": "Pistol_GripClipLong_Fire_*", "poses": ["Pistol"] },
+      { "pattern": "M_AO_Pistol_Downsights*", "poses": ["Pistol_Targeted"] },
+      { "pattern": "GhostRock_AO_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Combat/Gadgets/Medium/Male/GhostRock/GhostRock_Base_Pose_CMM"] },
+      { "pattern": "GhostRock_Idle_Leans_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Combat/Gadgets/Medium/Male/GhostRock/GhostRock_Base_Pose_CMM", "FortniteGame/Content/Animation/Game/MainPlayer/Combat/Gadgets/Medium/Male/GhostRock/GhostRock_Base_Pose_CMM"] },
+      { "pattern": "Launcher_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/Launcher_CMM"] },
+      { "pattern": "DualPistol_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/DualPistol_NonTargeted_CMM"] },
+      { "pattern": "AshtonChicago_AO_Targeted_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/Ashton_Chicago/AshtonChicago_NonTargeted_Pose_CMM"] },
+      { "pattern": "ValetCone_AO_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/ValetCone/ValetCone_Targeted_CMM"] },
+      { "pattern": "Flashlight_NTAO_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/Flashlight/Handheld_Flashlight_Pose_CMM"] },
+      { "pattern": "FeyCrab_Target_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/FeyCrab/FeyCrab_Targeted_Pose_Male"] },
+      { "pattern": "Bow_NT_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/ExplosiveBow/ExplosiveBow_NonTargeting_Pose_CMM"] },
+      { "pattern": "DrumGun_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/AutoDrum/Pose_AutoDrum_NonTargeted_CMM"] },
+      { "pattern": "TacticalShotgun02_NonTargeted_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Poses/Medium/Male/TacticalShotgun02/TacticalShotgun02_NonTargeted_CMM"] },
+      { "pattern": "Sprint_Lean_*", "poses": ["FortniteGame/Content/Animation/Game/MainPlayer/Locomotion/Medium/Male/Sprint/Sprint_Default"] },
+      { "pattern": "RPG_Fire_GuidedMissile_*", "poses": ["Launcher"] },
+      { "pattern": "AR_NonTargeted_*", "poses": ["AR_NonTargeted"] },
+      { "pattern": "M_AO_AR_Downsights*", "poses": ["AR_Targeted"] },
+      { "pattern": "AssaultRifle_FrontClip_DownSightsFire_*", "poses": ["AR_NonTargeted"] },
+      { "pattern": "AssaultRifle_FrontClip_HipFire_*", "poses": ["AR_NonTargeted"] },
+      { "pattern": "BoltAction_SniperRifle_NoScope_Fire_*", "poses": ["AR_NonTargeted"] },
+      { "pattern": "Shotgun_Default_DownsightsFire_*", "poses": ["Rifle"] },
+      { "pattern": "Shotgun_Default_Hipfire_*", "poses": ["Rifle"] }
+    ]
+  }
+}

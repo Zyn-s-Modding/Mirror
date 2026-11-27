@@ -1,0 +1,3 @@
+{
+    "cmake.sourceDirectory": "${workspaceFolder}/Dependencies/CUE4Parse/CUE4Parse-Natives"
+}

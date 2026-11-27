@@ -1,0 +1,24 @@
+<Project>
+  <PropertyGroup>
+    <MirrorRadaSdk Condition="'$(MIRROR_RADA_SDK)' != ''">$(MIRROR_RADA_SDK)</MirrorRadaSdk>
+    <MirrorRadaSdk Condition="'$(MirrorRadaSdk)' == ''">$(MSBuildThisFileDirectory)../.artifacts/rada-sdk</MirrorRadaSdk>
+    <MirrorRadaOutput>$(MSBuildThisFileDirectory)../.artifacts/native/universal/$(Configuration)/radadec</MirrorRadaOutput>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MIRROR_RADA_SDK)' != '' or Exists('$(MirrorRadaSdk)/Include/rada_decode.h')">
+    <MirrorRadaInputs Include="$(MirrorRadaSdk)/Include/rada_decode.h;$(MirrorRadaSdk)/Include/rada_file_header.h;$(MirrorRadaSdk)/Src/**/*;$(MirrorRadaSdk)/Lib/*osx.a;$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)build-macos-radadec.sh;$(MSBuildThisFileDirectory)RadAudio/radadec.cpp" />
+    <Content Include="$(MirrorRadaOutput)" Link="Decoders/radadec" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="BuildMacRadaDecoder" BeforeTargets="PrepareForBuild"
+          Condition="'@(MirrorRadaInputs)' != ''"
+          Inputs="@(MirrorRadaInputs)" Outputs="$(MirrorRadaOutput)">
+    <Error Condition="!Exists('$(MirrorRadaSdk)/Include/rada_decode.h')"
+           Text="RAD Audio SDK headers were not found at '$(MirrorRadaSdk)'. Set MIRROR_RADA_SDK to Unreal Engine's RadAudioCodec/SDK directory." />
+    <Exec Command="bash &quot;$(MSBuildThisFileDirectory)build-macos-radadec.sh&quot; &quot;$(MirrorRadaSdk)&quot; &quot;$(MirrorRadaOutput)&quot;" />
+  </Target>
+
+  <Target Name="CleanMacRadaDecoder" BeforeTargets="BeforeClean">
+    <Delete Files="$(MirrorRadaOutput)" />
+  </Target>
+</Project>

@@ -65,7 +65,13 @@ public partial class BaseProfileDisplay : BaseProfile {
         return Directory.Exists(contentPath) ? contentPath : ArchiveDirectory;
     }
     
-    /* Used to display existing Pak Files */
+    /* Used to display existing Pak Files.
+     *
+     * Read back from the file as well as written to it. With only the protected setter the
+     * serializer writes the list and skips it on the way in, so every profile came up with an
+     * empty one, and the save every profile gets at startup (GameDetection.PostDetection) wrote
+     * that empty list over the one on disk for each profile that wasn't the one being opened. */
+    [JsonInclude]
     public List<BasePakFileEntry> PakFileEntries { get; protected set; } = [];
 
     protected List<BasePakFileEntry> GetPakFiles()

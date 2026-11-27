@@ -39,9 +39,6 @@ public partial class CloudApiController
     {
         if (!IsBaseProfileReady || MainProfile is null) return NotInitializedResponse;
 
-        /* Asked for without being named, the one the game ships is meant */
-        if (backport && string.IsNullOrWhiteSpace(mapping)) mapping = DefaultCurveMapping;
-
         if (string.IsNullOrWhiteSpace(path)) return BadRequest(new
         {
             errorCode = "cloud.dnamorphs.no_path",
@@ -53,6 +50,9 @@ public partial class CloudApiController
 
         var profile = FindBaseProfileForPath(path, found: out var found);
         if (!found) return NotFoundResponse;
+
+        /* Asked for without being named, the one the game ships is meant */
+        if (backport && string.IsNullOrWhiteSpace(mapping)) mapping = DefaultCurveMapping(profile!);
 
         if (FindDnaSource(profile.Provider, path) is not { } source) return NotFoundResponse;
 

@@ -1,7 +1,14 @@
 <Project>
+  <!-- Mirror's changes to CUE4Parse live in Build/CUE4Parse, never in the submodule, so the submodule
+       stays exactly at the upstream commit it is pinned to. Each file there sits at the path it has
+       inside the CUE4Parse project (Build/CUE4Parse/UE4/Versions/UnversionedLayout.cs is UE4/Versions/UnversionedLayout.cs)
+       and is compiled in place of the upstream file at that path, or added when upstream has none.
+       Adding an override is dropping a file in at the right path; nothing here needs to change.
+       Build/cue4parse-overrides.sh lists them and shows each one's diff against upstream. -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'CUE4Parse'">
-    <Compile Remove="UE4/Assets/Exports/StaticMesh/MeshCardRepresentation.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)Build/CUE4Parse/MeshCardRepresentation.cs" Link="UE4/Assets/Exports/StaticMesh/MeshCardRepresentation.cs" />
+    <MirrorCUE4ParseOverride Include="$(MSBuildThisFileDirectory)Build/CUE4Parse/**/*.cs" />
+    <Compile Remove="@(MirrorCUE4ParseOverride->'%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Compile Include="$(MSBuildThisFileDirectory)Build/CUE4Parse/**/*.cs" Link="%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- The submodule's CMake target writes into its own checkout. On macOS build

@@ -48,6 +48,32 @@ The universal macOS ACL animation library is compiled from the pinned CUE4Parse/
 
 **No submodule revisions or files are changed by this port. No dependency fork is required.**
 
+## RADA audio
+
+Mirror converts cooked Unreal Engine RADA SoundWaves to 16-bit PCM WAV during saved audio exports, including Reflection imports, when the native `radadec` helper is bundled. The helper supports both Apple Silicon and Intel. Published apps with the helper can decode RADA offline without an Unreal Engine installation.
+
+To include the helper in a build, use `Engine/Source/Runtime/RadAudioCodec/SDK` from an Unreal Engine source checkout. The build uses the SDK's macOS static libraries when present and otherwise compiles the decoder sources with Xcode's compiler. [Unreal Engine source access](https://www.unrealengine.com/ue-on-github)
+
+```sh
+MIRROR_RADA_SDK=/path/to/UnrealEngine/Engine/Source/Runtime/RadAudioCodec/SDK \
+  bash Build/publish-macos.sh
+```
+
+For repeat local builds, the build also looks in `.artifacts/rada-sdk` for the SDK. A build without the SDK can use an external `radadec`. The standalone helper accepts `radadec -i input.rada -o output.wav`.
+
+## BINKA audio
+
+Bink Audio SoundWaves, which most Fortnite builds up to UE 5.4 cook, convert the same way through the bundled `binkadec` helper. It reads Unreal's cooked BINKA container, including the seek tables at the start of each streamed chunk, and writes 16-bit PCM WAV. It supports both Apple Silicon and Intel.
+
+To include the helper in a build, use `Engine/Source/Runtime/BinkAudioDecoder/SDK/BinkAudio` from an Unreal Engine installation or source checkout. The build uses the SDK's universal `Lib/libbinka_ue_decode_osx_static.a` when present and otherwise compiles the decoder sources in `Src` with Xcode's compiler.
+
+```sh
+MIRROR_BINKA_SDK=/path/to/UnrealEngine/Engine/Source/Runtime/BinkAudioDecoder/SDK/BinkAudio \
+  bash Build/publish-macos.sh
+```
+
+For repeat local builds, copy the SDK's decoder headers (`Include/binka_ue_decode.h`, `Include/binka_ue_file_header.h`), its macOS library, and its decoder sources into `.artifacts/binka-sdk`, which the build checks when `MIRROR_BINKA_SDK` is not set. The standalone helper accepts `binkadec -i input.binka -o output.wav`. Sounds with more than two channels follow Unreal's stereo-pair stream layout. Only mono and stereo have been checked against cooked game data.
+
 ## External audio decoders
 
 PCM/OGG export and cooked audio export are available directly. Other cooked codecs can be converted to WAV with a matching native decoder. Windows `.exe` decoders cannot execute on macOS.
@@ -58,7 +84,7 @@ Mirror searches for native executable tools in:
 2. The app bundle's `Contents/MacOS/Decoders` folder
 3. `PATH`, `/opt/homebrew/bin`, and `/usr/local/bin`
 
-`vgmstream-cli` handles the formats supported by that tool. Install it with `brew install vgmstream` if needed. Dedicated `radadec` and `binkadec` tools use the existing `-i <input> -o <output>` interface and must be macOS executables with execute permission. They are not included in this repository. Without the appropriate decoder, the original cooked RADA/BINKA file is retained and returned instead of WAV; vgmstream is not used as a RAD fallback.
+`vgmstream-cli` handles the formats supported by that tool. Install it with `brew install vgmstream` if needed. A build without the bundled helpers can use an external `radadec` or `binkadec` with the same `-i <input> -o <output>` interface. Dedicated decoders must be macOS executables with execute permission. Mirror uses dedicated decoders for RADA and BINKA. If the decoder is unavailable or conversion fails, Mirror returns the original cooked file.
 
 ## Windows builds
 

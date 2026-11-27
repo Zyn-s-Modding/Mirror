@@ -88,7 +88,8 @@ public class BaseOnDemandProvider : BaseProvider
 
         foreach (var file in manifest.Files)
         {
-            if (!file.FileName.Contains("FortniteGame/Content/Paks"))
+            /* Only the game's own containers, wherever its project keeps them (<Project>/Content/Paks/) */
+            if (!file.FileName.Contains("/Content/Paks/", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }

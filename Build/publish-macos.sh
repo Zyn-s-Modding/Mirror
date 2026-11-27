@@ -26,6 +26,13 @@ lipo -verify_arch "$native_arch" "$bundle/Contents/MacOS/Mirror"
 for library in "$bundle/Contents/MacOS/"*.dylib; do
     lipo -verify_arch "$native_arch" "$library"
 done
+for decoder in radadec binkadec; do
+    decoder_path="$bundle/Contents/MacOS/Decoders/$decoder"
+    if [[ -f "$decoder_path" ]]; then
+        lipo -verify_arch "$native_arch" "$decoder_path"
+        chmod +x "$decoder_path"
+    fi
+done
 cp "$repo_root/Build/Info.plist" "$bundle/Contents/Info.plist"
 # Keep bundle metadata in step with the version shown in the app.
 app_version="$(sed -n 's/.*const string VERSION = "\([^"]*\)";.*/\1/p' "$repo_root/Libraries/Mirror/Mirror.Resources/Globals.cs")"

@@ -1,0 +1,37 @@
+// What Mirror knows about Unreal Engine classes that the files themselves don't say, whatever game
+// they come from. A game's own file (GameData/<Project>.json) is merged over this one. See README.md.
+{
+  // How an editor companion (Foo.o.uasset, written by the editor) is merged into the cooked package.
+  // Everything not named here merges the same way: the companion fills in what the cook left out.
+  "companionMerge": {
+    // Cooked objects of these classes keep nothing from their companion.
+    "skipTypes": [],
+
+    // Classes whose companion properties replace the cooked ones rather than only filling gaps.
+    // The cook empties a validation rule set out, so the companion's copy is the real one.
+    "replacePropertiesTypes": [ "NiagaraValidationRuleSet" ],
+
+    // Properties, by class, that come out wrong from a companion read without this build's editor
+    // layout, and are left out then. A Niagara script has editor-only properties ahead of UsageId,
+    // so without the layout its slot holds the script's version guid one byte along. A wrong ID
+    // matches no output in the graph, and a GPU script compiled under one asserts in the editor.
+    "unreliableWithoutEditorLayout": {
+      "NiagaraScript": [ "UsageId" ]
+    },
+
+    // Array properties whose entries are matched by a field inside them rather than by position.
+    // "key" is a path into each entry. With "appendUnkeyedWhenEmpty", entries without a key are
+    // still added when the cooked array is empty.
+    "arrayKeys": {
+      "VersionData": { "key": "Version.VersionGuid", "appendUnkeyedWhenEmpty": true },
+      "EmitterHandles": { "key": "Id" }
+    },
+
+    // A companion may keep an object's editor-only fields in a separate export named after it plus this.
+    "editorOnlyDataSuffix": "EditorOnlyData"
+  },
+
+  // Classes a secondary build answers for when it has the path, even though the main build has it
+  // too. Everything else is answered from the main build first.
+  "preferSecondaryBuildFor": [ "Material", "MaterialFunction" ]
+}

@@ -1,4 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../Build/MacRada.targets"
+          Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RuntimeIdentifier)' == '' or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-')))" />
+  <Import Project="../../Build/MacBinka.targets"
+          Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RuntimeIdentifier)' == '' or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-')))" />
+
   <PropertyGroup>
       <AssemblyName>Mirror</AssemblyName>
       <ApplicationIcon>Assets/Icon/App.ico</ApplicationIcon>

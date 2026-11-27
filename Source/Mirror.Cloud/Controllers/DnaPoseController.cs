@@ -6,6 +6,7 @@ using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse.Utils;
 
 using Mirror.Cloud.Objects;
+using Mirror.Resources.Framework.Base;
 
 using Microsoft.AspNetCore.Mvc;
 
@@ -46,24 +47,20 @@ public partial class CloudApiController
      * them whatever the rig does with them later */
     private const int DnaJointAttributes = 9;
 
-    /* The mapping an older head's curves are written in terms of.
+    /* The mapping an older head's curves are written in terms of, when the caller names none.
      *
      * Backporting needs the correspondence between a rig's own controls and the curves an older
      * head animates through, and the game ships that as an asset. Which asset it is, is a fact
-     * about the game rather than a choice anybody makes, so it is known here rather than asked for:
-     * whoever wants a backport says so, and does not have to know where the game keeps it.
-     *
-     * Still overridable by naming one, for a game that keeps a different mapping. */
-    private const string DefaultCurveMapping = "/Game/Characters/Player/Common/Fortnite_Base_Head/Facials/CurveMappings/FN_LegacyTo3L_Main_Mapping";
+     * about the game rather than a choice anybody makes, so the game data says (curveMapping in
+     * GameData/<Project>.json): whoever wants a backport says so, and does not have to know where
+     * the game keeps it. Still overridable by naming one. */
+    private static string? DefaultCurveMapping(BaseProfile profile) => GameData.For(profile.Provider).CurveMapping;
 
     /* One pose per raw control, or one per curve of an older head when a mapping is named */
     [HttpGet("export/dnaposes")]
     public ActionResult GetDnaPoses(string? path, string? mapping, bool backport = false)
     {
         if (!IsBaseProfileReady || MainProfile is null) return NotInitializedResponse;
-
-        /* Asked for without being named, the one the game ships is meant */
-        if (backport && string.IsNullOrWhiteSpace(mapping)) mapping = DefaultCurveMapping;
 
         if (string.IsNullOrWhiteSpace(path)) return BadRequest(new
         {
@@ -76,6 +73,9 @@ public partial class CloudApiController
 
         var profile = FindBaseProfileForPath(path, found: out var found);
         if (!found) return NotFoundResponse;
+
+        /* Asked for without being named, the one the game ships is meant */
+        if (backport && string.IsNullOrWhiteSpace(mapping)) mapping = DefaultCurveMapping(profile!);
 
         if (FindDnaSource(profile.Provider, path) is not { } source) return NotFoundResponse;
 

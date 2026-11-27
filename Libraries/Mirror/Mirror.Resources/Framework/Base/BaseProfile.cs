@@ -40,6 +40,12 @@ public partial class BaseProfile : ObservableValidator
 
     [JsonIgnore] public ITypeMappingsProvider? EditorMappings { get; set; }
 
+    /* Whether EditorMappings describe the editor's own layout (an .editor.usmap, or an engine
+     * schema put over the game's mappings) rather than being the game's short list under another
+     * name. Without it a companion's runtime objects are read against slots they were not written
+     * with, and whatever that adds to the cooked copy is noise. */
+    [JsonIgnore] public bool HasEditorLayout { get; set; }
+
     /* Which mappings file the provider ended up on */
     public string? LoadedMappingsFile { get; set; }
 

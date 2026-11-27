@@ -63,7 +63,11 @@ public class CloudService : IService
 
             if (GameDetection.LoadedProfiles.Count == 0 || onDisk != KnownProfileCount)
             {
-                var loaded = GameDetection.LoadedProfiles.Where(it => it.IsInitialized).ToList();
+                /* The one the app has open counts as loaded while it is still starting: a profile
+                 * that is building its editor mappings is not initialized for a minute or more,
+                 * and replacing it then leaves the app finishing an object nothing can ask for */
+                var opening = MainWM.CurrentProfile;
+                var loaded = GameDetection.LoadedProfiles.Where(it => it.IsInitialized || ReferenceEquals(it, opening)).ToList();
 
                 GameDetection.LoadAllAsync().GetAwaiter().GetResult();
 

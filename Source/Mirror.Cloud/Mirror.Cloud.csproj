@@ -32,6 +32,14 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <!-- What Mirror knows about games and engine classes, kept as data (see GameData/README.md).
+             Built in rather than copied beside the app; a file of the same name in Mirror's data
+             folder is merged over it. -->
+        <Content Remove="GameData/**" />
+        <EmbeddedResource Include="GameData/*.json" LogicalName="Mirror.Cloud.GameData.%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
         <!-- Licensed ~~~~~~~~~~~ -->
         <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
         <PackageReference Include="EpicManifestParser" Version="2.4.1"/>

@@ -1,0 +1,24 @@
+<Project>
+  <PropertyGroup>
+    <MirrorBinkaSdk Condition="'$(MIRROR_BINKA_SDK)' != ''">$(MIRROR_BINKA_SDK)</MirrorBinkaSdk>
+    <MirrorBinkaSdk Condition="'$(MirrorBinkaSdk)' == ''">$(MSBuildThisFileDirectory)../.artifacts/binka-sdk</MirrorBinkaSdk>
+    <MirrorBinkaOutput>$(MSBuildThisFileDirectory)../.artifacts/native/universal/$(Configuration)/binkadec</MirrorBinkaOutput>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MIRROR_BINKA_SDK)' != '' or Exists('$(MirrorBinkaSdk)/Include/binka_ue_decode.h')">
+    <MirrorBinkaInputs Include="$(MirrorBinkaSdk)/Include/binka_ue_decode.h;$(MirrorBinkaSdk)/Include/binka_ue_file_header.h;$(MirrorBinkaSdk)/Src/**/*;$(MirrorBinkaSdk)/Lib/*osx*.a;$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)build-macos-binkadec.sh;$(MSBuildThisFileDirectory)BinkAudio/binkadec.cpp" />
+    <Content Include="$(MirrorBinkaOutput)" Link="Decoders/binkadec" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="BuildMacBinkaDecoder" BeforeTargets="PrepareForBuild"
+          Condition="'@(MirrorBinkaInputs)' != ''"
+          Inputs="@(MirrorBinkaInputs)" Outputs="$(MirrorBinkaOutput)">
+    <Error Condition="!Exists('$(MirrorBinkaSdk)/Include/binka_ue_decode.h')"
+           Text="Bink Audio SDK headers were not found at '$(MirrorBinkaSdk)'. Set MIRROR_BINKA_SDK to Unreal Engine's BinkAudioDecoder/SDK/BinkAudio directory." />
+    <Exec Command="bash &quot;$(MSBuildThisFileDirectory)build-macos-binkadec.sh&quot; &quot;$(MirrorBinkaSdk)&quot; &quot;$(MirrorBinkaOutput)&quot;" />
+  </Target>
+
+  <Target Name="CleanMacBinkaDecoder" BeforeTargets="BeforeClean">
+    <Delete Files="$(MirrorBinkaOutput)" />
+  </Target>
+</Project>

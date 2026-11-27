@@ -29,9 +29,11 @@ public static class EngineSchema
 {
     public const string FileName = "EngineSchema.json";
 
-    public static void Apply(TypeMappings? mappings, string? mappingsFile, EGame version)
+    /* True when a schema for this engine was found and put over the mappings, which is what tells a
+     * reader whether the editor layout is known at all or is only the game's own short one */
+    public static bool Apply(TypeMappings? mappings, string? mappingsFile, EGame version)
     {
-        if (mappings is null || string.IsNullOrWhiteSpace(mappingsFile)) return;
+        if (mappings is null || string.IsNullOrWhiteSpace(mappingsFile)) return false;
 
         var major = ((int) version >> 24) & 0xFF;
         var minor = ((int) version >> 16) & 0xFF;
@@ -44,7 +46,7 @@ public static class EngineSchema
                         "Editor only properties will read short. Dump one with -run=SchemaDump from a {0}.{1} editor and put it beside the mappings as {2}",
                 major, minor, NameFor(major, minor));
 
-            return;
+            return false;
         }
 
         JObject written;
@@ -57,7 +59,7 @@ public static class EngineSchema
         {
             Log.Warning("Could not read the engine schema at {0}: {1}", found, e.Message);
 
-            return;
+            return false;
         }
 
         /* Refused outright rather than read partly.
@@ -72,7 +74,7 @@ public static class EngineSchema
                       "Dump one from a {2}.{3} editor and put it beside the mappings as {4}",
                 found, said, major, minor, NameFor(major, minor));
 
-            return;
+            return false;
         }
 
         var completed = 0;
@@ -146,6 +148,16 @@ public static class EngineSchema
              * still reads by numbers the package does not use */
             Log.Warning("Left alone: {0}", string.Join(", ", refused));
         }
+
+        return true;
+    }
+
+    /* Whether a schema for this engine sits beside the mappings or above them */
+    public static bool ExistsFor(string? mappingsFile, EGame version)
+    {
+        if (string.IsNullOrWhiteSpace(mappingsFile)) return false;
+
+        return Locate(mappingsFile, ((int) version >> 24) & 0xFF, ((int) version >> 16) & 0xFF) is not null;
     }
 
     /* What a schema for one engine is called, since one file cannot serve them all */
@@ -208,8 +220,10 @@ public static class EngineSchema
             var width = (int?) entry["ArraySize"] ?? 1;
             for (var element = 0; element < width; element++, index++)
             {
+                /* FNames compare without case, and the mappings keep whichever spelling the game
+                 * registered first (NodeGUID where the engine says NodeGuid) */
                 if (!schema.Properties.TryGetValue(index, out var property)
-                    || (string?) entry["Name"] != property.Name || property.Index != element) return false;
+                    || !SameName((string?) entry["Name"], property.Name) || property.Index != element) return false;
             }
         }
 
@@ -223,7 +237,7 @@ public static class EngineSchema
         foreach (var (index, property) in schema.Properties.OrderBy(pair => pair.Key))
         {
             if (index >= schema.PropertyCount || property.Index != 0) continue;
-            while (at < editorNames.Length && editorNames[at] != property.Name) at++;
+            while (at < editorNames.Length && !SameName(editorNames[at], property.Name)) at++;
             if (at == editorNames.Length) return false;
             at++;
         }
@@ -235,7 +249,7 @@ public static class EngineSchema
         /* What the mappings already say about a property is kept, since it is the same property
          * and they say it in the terms the reader is built around. Only the ones they have no
          * word for are taken from the engine. */
-        var known = new Dictionary<string, PropertyInfo>();
+        var known = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (_, property) in schema.Properties)
         {
@@ -256,6 +270,10 @@ public static class EngineSchema
 
             var type = known.TryGetValue(named, out var existing) ? existing.MappingType : ReadType(one);
 
+            /* The spelling the mappings already use is kept, so a property that read as NodeGUID
+             * before still reads as NodeGUID */
+            if (existing is not null) named = existing.Name;
+
             /* A fixed size array stands in as many places as it has elements */
             for (var slot = 0; slot < width; slot++)
             {
@@ -268,6 +286,11 @@ public static class EngineSchema
         schema.Properties = rebuilt;
         schema.PropertyCount = index;
     }
+
+    /* Unreal names are case-insensitive. No struct in a 5.4 dump has two of its own properties that
+     * differ only in case, so matching this way cannot pair one property with another. */
+    private static bool SameName(string? left, string? right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     private static PropertyType ReadType(JToken described)
     {

@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Serilog;
 
 using Mirror.Cloud.Controllers;
+using Mirror.Cloud.Objects;
 
 namespace Mirror.Cloud;
 
@@ -32,14 +33,14 @@ public partial class CloudWebAPI : ObservableObject
         var builder = WebApplication.CreateBuilder([]);
         var services = builder.Services;
 
-        builder.Services.AddControllers().AddApplicationPart(typeof(CloudApiController).Assembly);
+        services.AddControllers(options => options.Filters.Add(new BinaryJsonResultFilter()))
+            .AddApplicationPart(typeof(CloudApiController).Assembly);
         builder.Logging.AddConsole();
         builder.Logging.SetMinimumLevel(LogLevel.Information);
 
         builder.Logging.AddFilter((_, _) => false);
         
         services.AddDbContext<DbContext>(opt => opt.UseInMemoryDatabase("Mirror.Cloud.Controllers"));
-        services.AddControllers();
         services.AddEndpointsApiExplorer();
 
         services.AddHsts(options =>

@@ -18,6 +18,7 @@ using CUE4Parse.Utils;
 
 using CUE4Parse.MappingsProvider;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
 
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -47,6 +48,15 @@ public partial class CloudApiController : ControllerBase
     private static IEnumerable<BaseProfile> SecondaryBaseProfiles = [];
     private static BaseProfile? MainProfile;
     private static bool IsBaseProfileReady => MainProfile != null && MainProfile!.Provider.Files.Count > 0 && MainProfile.IsInitialized;
+    private static readonly JsonSerializerSettings ExportSerializerSettings = new()
+    {
+        ContractResolver = new FColorVertexBufferCustomResolver(new Dictionary<Type, JsonConverter?>
+        {
+            [typeof(FColorVertexBuffer)] = new FColorVertexBufferCustomConverter(),
+            /* Sections without the buffers, see LeanStaticMeshLodConverter */
+            [typeof(FStaticMeshLODResources)] = new LeanStaticMeshLodConverter()
+        })
+    };
     /* ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
 
     /* Responses */
@@ -107,14 +117,6 @@ public partial class CloudApiController : ControllerBase
         SecondaryBaseProfiles = list;
     }
     
-    /* Assets that hold widget trees belonging to other widgets.
-     *
-     * A widget only ever placed inside another one is cooked as part of that one: its own
-     * WidgetTree is null and the tree sits under the instance placed in the containing asset.
-     * Named here rather than in the editor, since which widgets were cooked this way is a fact
-     * about the build being read. */
-    private static readonly string[] DefaultWidgetTreeSources = ["/Game/Athena/HUD/AthenaHUD"];
-
     /* Metadata request to retrieve information about this process */
     [HttpGet("metadata")]
     public ActionResult Get()
@@ -127,20 +129,27 @@ public partial class CloudApiController : ControllerBase
         if (routeError is not null) return routeError;
         if (profile is null || !profile.IsInitialized || profile.Provider.Files.Count == 0) return NotInitializedResponse;
 
-        var enumName = Enum.GetName(typeof(EGame), profile.Version);
-        var underscore = enumName!.LastIndexOf('_');
-        var minor_version = int.Parse(enumName[(underscore + 1)..]);
+        /* Read off the number rather than the enum's name. Every EGame is GameUeNBase + (minor << 16)
+         * plus a small offset for a game of its own, so the top byte is the major version and the
+         * next one the minor. The name only ends in the minor for the plain engine versions, and
+         * "major is 5 for anything from 5.0 up" called a 6.0 profile 5.0. */
+        var major_version = (int) profile.Version >> 24;
+        var minor_version = ((int) profile.Version >> 16) & 0xFF;
+
+        /* What the game's files don't say about themselves, from its game data (GameData/<Project>.json) */
+        var gameData = GameData.For(profile.Provider);
 
         return new JsonResult(new
         {
             name = profile.Provider.ProjectName,
-            major_version = profile.Version >= EGame.GAME_UE5_0 ? 5 : 4,
+            major_version,
             minor_version,
             /* Which mapping an older head's curves are written in terms of, said once here so
              * whoever needs it does not have to be told and cannot be told a different one */
-            curve_mapping = DefaultCurveMapping,
-            /* Where a widget tree may live when the widget itself was cooked without one */
-            widget_tree_sources = DefaultWidgetTreeSources,
+            curve_mapping = gameData.CurveMapping,
+            /* Where a widget tree may live when the widget itself was cooked without one: a widget
+             * only ever placed inside another is cooked as part of that one, its own WidgetTree null */
+            widget_tree_sources = gameData.WidgetTreeSources,
             profile
         });
     }
@@ -253,7 +262,12 @@ public partial class CloudApiController : ControllerBase
     {
         if (!IsBaseProfileReady || MainProfile == null) return NotInitializedResponse;
 
-        var files = new[] { MainProfile }.Concat(SecondaryBaseProfiles)
+        /* A build named in the path lists its own files, the way every other request under it reads
+         * that build; without one, every profile's */
+        var pinned = RouteBuild(out var routeError);
+        if (routeError is not null) return routeError;
+
+        var files = (pinned is not null ? new[] { pinned } : new[] { MainProfile }.Concat(SecondaryBaseProfiles))
             .SelectMany(profile => profile.Provider.Files.Keys)
             .Where(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -292,6 +306,17 @@ public partial class CloudApiController : ControllerBase
 
         /* A path naming the project but not its Content folder still names one file, so it resolves */
         path = MainProfile!.Provider.NormalizePath(path);
+
+        /* Answered already, see RawExportCache. Asked before the package is read, since reading it
+         * is half of what keeping the answer saves. */
+        var rawCacheKey = RawCacheKey(raw, path, export_name, export_type, metadata, save);
+        if (rawCacheKey is not null && RawExportCache.TryGet(rawCacheKey) is { } rawCached)
+        {
+            /* Still counts as the build being used, so the idle sweep does not let it go */
+            RouteBuild(out _);
+
+            return rawCached;
+        }
         
         /* The build the caller named, or the one that holds this asset */
         var profile = BuildForPath(path, out var routeError, out var found);
@@ -300,8 +325,11 @@ public partial class CloudApiController : ControllerBase
         if (profile is null || !found) return NotFoundResponse;
         
         var provider = profile.Provider;
-        provider.TryLoadPackageObject(path, export: out var localObject);
-        provider.TryLoadPackage(path, out var package);
+
+        /* Read once. Working out which build holds the path has already loaded it, and the export
+         * named after the package is one of the package's own, so neither needs its own load. */
+        TryLoadPackageOnce(provider, path, out var package);
+        var localObject = package is null ? null : NamedExportOrNull(provider, package, path);
 
         /* One path can be mounted from several containers, and the one that wins is simply whichever
          * mounted last. Editor-side containers (UEFN ships one) carry the uncooked package: it reads
@@ -317,7 +345,7 @@ public partial class CloudApiController : ControllerBase
 
         if (package is not null)
         {
-            localObject ??= package.ExportsLazy[0].Value;
+            localObject ??= package.ExportsLazy.FirstOrDefault()?.Value;
 
             if (!string.IsNullOrEmpty(export_name))
             {
@@ -413,7 +441,12 @@ public partial class CloudApiController : ControllerBase
         }
 
         /* Return a raw export */
-        if (raw) return HandleRawExport(path, provider, package);
+        if (raw)
+        {
+            var rawAnswer = HandleRawExport(path, provider, package);
+
+            return rawCacheKey is null ? rawAnswer : RawExportCache.Remember(rawCacheKey, rawAnswer);
+        }
         if (metadata is true) return HandleExportMetadata(path, provider, package);
 
         /* Switch on Class Type */
@@ -474,9 +507,31 @@ public partial class CloudApiController : ControllerBase
     /* Return a texture as a file / encoding */
     private ActionResult ProcessTexture(UTexture texture, string contentType)
     {
-        if (texture.GetFirstMip()?.BulkData!.Data is { } mipData && contentType == "application/octet-stream")
+        if (contentType == "application/octet-stream")
         {
-            return File(mipData, contentType);
+            if (texture is UVolumeTexture volume)
+            {
+                Response.Headers.AppendCommaSeparatedValues(HeaderNames.Vary, HeaderNames.Accept);
+                if (Request.GetTypedHeaders().Accept.Any(accept =>
+                        accept.Quality is null or > 0 &&
+                        string.Equals(accept.MediaType.Value, VolumeTextureSource.ContentType, StringComparison.OrdinalIgnoreCase)))
+                {
+                    try
+                    {
+                        if (VolumeTextureSource.Encode(volume) is { } source)
+                            return File(source, VolumeTextureSource.ContentType);
+                    }
+                    catch (NotSupportedException exception)
+                    {
+                        return UnprocessableEntity(new { errored = true, exceptionstring = exception.Message, texture = volume.Name });
+                    }
+
+                    return UnprocessableEntity(new { errored = true, exceptionstring = "No usable volume mip data", texture = volume.Name });
+                }
+            }
+
+            if (texture.GetFirstMip()?.BulkData?.Data is { Length: > 0 } mipData)
+                return File(mipData, contentType);
         }
 
         var textureData = texture.Decode();
@@ -547,23 +602,53 @@ public partial class CloudApiController : ControllerBase
         {
             // Keep the package selected by the caller when the same path exists in multiple containers.
             var cooked = package ?? provider.LoadPackage(path);
-            var exports = cooked.GetExports().ToArray();
-            var converters = new Dictionary<Type, JsonConverter>
-                { { typeof(FColorVertexBuffer), new FColorVertexBufferCustomConverter() } };
-            var settings = new JsonSerializerSettings
-                { ContractResolver = new FColorVertexBufferCustomResolver(converters!) };
-            var serializer = JsonSerializer.Create(settings);
-            var finalExports = PackageExports.Serialize(exports, serializer);
+            var serializer = JsonSerializer.Create(ExportSerializerSettings);
+            var finalExports = PackageExports.Serialize(cooked.GetExports(), serializer);
 
-            using (provider.UseMappings(EditorSchemaFor(provider)))
+            /* Only the companion's own exports are read with the editor's layout.
+             *
+             * A package reads its mappings each time an export is deserialized, not once when it is
+             * opened, so everything deserialized inside this scope takes the editor schema. The
+             * companion's exports are all read here, inside it; turning them into json happens after
+             * it, so a package the json reaches for (the textures a material names) is read the way
+             * the game wrote it rather than with editor-only properties it does not have. The override
+             * is an AsyncLocal, so no other request ever saw it.
+             *
+             * The companion is opened before the override goes on. A package opened while it is on is
+             * one being reached for, and the provider gives that one the cooked mappings for good
+             * (BaseProvider.LoadPackage), which also covers what is loaded while an export is still
+             * being read.
+             *
+             * Read one export at a time so the ones whose read went wrong are known (CompanionRead),
+             * and merged knowing whether this build's editor layout is known at all. Without it a
+             * companion's runtime objects are numbered against the game's short list and only its
+             * editor-only objects are worth taking (PackageExports.Merge). */
+            CompanionRead? editorRead = null;
+
+            if (FindEditorCompanion(path, provider) is { } companion)
             {
-                if (FindEditorCompanion(path, provider) is { } companion)
+                using (provider.UseMappings(EditorSchemaFor(provider)))
                 {
-                    PackageExports.Merge(finalExports, companion.GetExports(), cooked.Name, serializer);
+                    editorRead = CompanionRead.Of(companion);
                 }
             }
 
-            var json = new JObject { ["exports"] = finalExports }.ToString(Formatting.Indented);
+            if (editorRead is not null)
+            {
+                PackageExports.Merge(finalExports, editorRead.Exports, cooked.Name, serializer,
+                    editorRead.Failed, EditorLayoutKnownFor(provider), GameData.For(provider).CompanionMerge);
+            }
+
+            var answer = new JObject { ["exports"] = finalExports };
+
+            /* Written straight from the tree rather than turned into text and read back by the
+             * binary middleware: the indented text is the slow half of a json answer */
+            if (BinaryJson.Accepts(Request))
+            {
+                return File(BinaryJson.Encode(answer), BinaryJson.ContentType);
+            }
+
+            var json = answer.ToString(Formatting.Indented);
 
             return new ContentResult
             {
@@ -619,6 +704,21 @@ public partial class CloudApiController : ControllerBase
      * of the kind wanted. */
     private static T? LoadExportOfType<T>(BaseProvider provider, string path) where T : UObject
     {
+        /* A path naming no export names the package and the export called after it, so the one
+         * read answers both questions rather than each reading the package for itself */
+        if (!path.Contains('.'))
+        {
+            if (!provider.TryLoadPackage(path, out var only)) return null;
+            if (NamedExportOrNull(provider, only, path) is T found) return found;
+
+            foreach (var lazyExport in only.ExportsLazy)
+            {
+                if (lazyExport.Value is T export) return export;
+            }
+
+            return null;
+        }
+
         provider.TryLoadPackageObject(path, export: out var localObject);
 
         if (localObject is T named) return named;
@@ -634,22 +734,65 @@ public partial class CloudApiController : ControllerBase
         return null;
     }
 
+    /* Packages this request has already read, by the provider they were read from.
+     *
+     * Serving one export used to read its package three times over: once to find which build holds
+     * it, once for the export named after it and once for the package itself, each a fresh
+     * decompress and parse. A controller lives for one request, so this lives as long as that. */
+    private readonly Dictionary<(BaseProvider Provider, string Path), IPackage?> LoadedPackages = new();
+
+    private bool TryLoadPackageOnce(BaseProvider provider, string path, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out IPackage package)
+    {
+        var key = (provider, path);
+
+        if (!LoadedPackages.TryGetValue(key, out var loaded))
+        {
+            provider.TryLoadPackage(path, out loaded);
+            LoadedPackages[key] = loaded;
+        }
+
+        package = loaded!;
+
+        return loaded is not null;
+    }
+
+    /* The export named after its package, as TryLoadPackageObject finds it, out of a package already read */
+    private static UObject? NamedExportOrNull(BaseProvider provider, IPackage package, string path)
+    {
+        try
+        {
+            return package.GetExportOrNull(path.SubstringAfterLast('/'), provider.StringComparison);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /* If the path exists on the main profile, it'll check if other profiles specifically override the main profile, if so it'll pick that, else it'll give the one found initially
      * If the path doesn't exist on a main profile, it'll cycle through each profile to find one that has the asset existing */
     /* The completed mappings belonging to whichever profile mounted this provider */
-    private static ITypeMappingsProvider? EditorSchemaFor(BaseProvider provider)
+    private static ITypeMappingsProvider? EditorSchemaFor(BaseProvider provider) => ProfileOwning(provider)?.EditorMappings;
+
+    /* Whether those mappings are the editor's layout or only the game's, for the same profile */
+    private static bool EditorLayoutKnownFor(BaseProvider provider) => ProfileOwning(provider)?.HasEditorLayout ?? false;
+
+    /* The profile that mounted this provider: the main one, a secondary one, or a build started
+     * for a /{build}/api request. A build answering a request is neither of the first two, and
+     * left out it had no editor layout, so its editor companions were read with the game's
+     * mappings and every editor-only object came out empty (27.11's Niagara graphs: no node read). */
+    private static BaseProfile? ProfileOwning(BaseProvider provider)
     {
-        if (MainProfile is { } main && ReferenceEquals(main.Provider, provider))
-        {
-            return main.EditorMappings;
-        }
+        if (MainProfile is { } main && ReferenceEquals(main.Provider, provider)) return main;
 
         foreach (var profile in SecondaryBaseProfiles)
         {
-            if (ReferenceEquals(profile.Provider, provider))
-            {
-                return profile.EditorMappings;
-            }
+            if (ReferenceEquals(profile.Provider, provider)) return profile;
+        }
+
+        foreach (var profile in EnumerateBuilds?.Invoke() ?? [])
+        {
+            if (ReferenceEquals(profile.Provider, provider)) return profile;
         }
 
         return null;
@@ -727,7 +870,7 @@ public partial class CloudApiController : ControllerBase
 
         if (pinned is not null)
         {
-            found = pinned.Provider.TryLoadPackage(rawPath.SubstringBefore('.'), package: out _);
+            found = TryLoadPackageOnce(pinned.Provider, rawPath.SubstringBefore('.'), out _);
 
             return pinned;
         }
@@ -736,28 +879,23 @@ public partial class CloudApiController : ControllerBase
     }
 
     /* Which of the loaded builds holds this path, where the caller named none */
-    private static BaseProfile FindLoadedProfileForPath(string rawPath, out bool found)
+    private BaseProfile FindLoadedProfileForPath(string rawPath, out bool found)
     {
         var path = rawPath.SubstringBefore('.');
         found = false;
-        
-        if (MainProfile!.Provider.TryLoadPackage(path, package: out _))
+
+        if (TryLoadPackageOnce(MainProfile!.Provider, path, out _))
         {
             found = true;
 
             foreach (var profile in SecondaryBaseProfiles)
             {
                 if (!profile.IsInitialized) continue;
-                if (!profile.Provider.TryLoadPackage(path, package: out var package)) continue;
-                var assetType = package.GetExports().FirstOrDefault()?.ExportType;
+                if (!TryLoadPackageOnce(profile.Provider, path, out var package)) continue;
+                var assetType = package.ExportsLazy.FirstOrDefault()?.Value?.ExportType;
 
-                string[] EditorOnlyTypes =
-                [
-                    "Material",
-                    "MaterialFunction",
-                ];
-
-                if (assetType is not null && EditorOnlyTypes.Contains(assetType, StringComparer.OrdinalIgnoreCase))
+                /* The classes a secondary build answers for, from the game data (GameData/Engine.json) */
+                if (assetType is not null && GameData.For(profile.Provider).PreferSecondaryBuildFor.Contains(assetType))
                 {
                     return profile;
                 }
@@ -768,7 +906,7 @@ public partial class CloudApiController : ControllerBase
             foreach (var profile in SecondaryBaseProfiles)
             {
                 if (!profile.IsInitialized) continue;
-                if (!profile.Provider.TryLoadPackage(path, package: out _)) continue;
+                if (!TryLoadPackageOnce(profile.Provider, path, out _)) continue;
             
                 found = true;
                 

@@ -1004,7 +1004,7 @@ public partial class CloudApiController
     {
         if (!IsAdditive(sequence) || !NeedsBase(sequence)) return null;
 
-        var knownBases = FindAdditiveBasePoses(sequence.Name);
+        var knownBases = FindAdditiveBasePoses(profile, sequence.Name);
 
         foreach (var knownBase in knownBases)
         {
