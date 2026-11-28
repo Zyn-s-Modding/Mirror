@@ -1,6 +1,7 @@
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 
 using FluentAvalonia.UI.Controls;
 
@@ -101,7 +102,19 @@ public class AppService : IService
     public void SetAppProgressState(AppProgressState state)
     {
 #if WINDOWS
-        if (OperatingSystem.IsWindows() && TaskbarManager.IsPlatformSupported && HasActiveWindow())
+        // Avalonia visual properties (including IsVisible) must only be read on
+        // the UI thread. Profile initialization runs on a worker thread, so
+        // marshal the entire taskbar operation instead of querying the window
+        // from the caller's thread.
+        if (!OperatingSystem.IsWindows()) return;
+
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => SetAppProgressState(state));
+            return;
+        }
+
+        if (TaskbarManager.IsPlatformSupported && HasActiveWindow())
         {
             TaskbarManager.Instance.SetProgressState((TaskbarProgressBarState)state);
         }
@@ -110,6 +123,9 @@ public class AppService : IService
 
     private static bool HasActiveWindow()
     {
+        // This method is intentionally UI-thread-only.
+        Dispatcher.UIThread.VerifyAccess();
+
         if (Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             return desktop.MainWindow is { IsVisible: true };

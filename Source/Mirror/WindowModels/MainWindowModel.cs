@@ -421,35 +421,42 @@ public partial class MainWindowModel : WindowModelBase
                  * "Loading Files" with nothing said anywhere */
                 Log.Error(exception, $"Initializing profile {profile.Name} failed");
 
-                CurrentProfile?.Status.OnFailure(exception.Message);
-                OnProfileInitializationFailure(profile);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    CurrentProfile?.Status.OnFailure(exception.Message);
+                    OnProfileInitializationFailure(profile);
+                });
             }
         });
     }
 
     private void OnProfileInitialized(Profile inProfile)
     {
-        if (inProfile.FileName != CurrentProfile!.FileName) return;
-        
-        Dispatcher.UIThread.InvokeAsync(StopTitleBarBeatEffect);
-        Dispatcher.UIThread.InvokeAsync(() => ProfileSelectionVM.UpdateProfileCard(CurrentProfile));
-        App.SetAppProgressState(AppProgressState.NoProgress);
-
-        UpdateDiscordDetailStatus();
-        OnPropertyChanged(nameof(IsProfileInitialized));
-    }
-    
-    private async void OnProfileInitializationFailure(Profile inProfile)
-    {
-        if (inProfile.FileName != CurrentProfile!.FileName) return;
-        
-        NavigateToStatus(AppStatus.Idle);
-        App.SetAppProgressState(AppProgressState.Error);
-                    
-        await Dispatcher.UIThread.InvokeAsync(() =>
+        // Profile.Initialize is deliberately performed off-thread. Its events
+        // therefore arrive on a worker thread; keep every view-model, window,
+        // and Avalonia UI access inside one UI-thread dispatch.
+        Dispatcher.UIThread.Post(() =>
         {
+            if (CurrentProfile is null || inProfile.FileName != CurrentProfile.FileName) return;
+
+            StopTitleBarBeatEffect();
+            ProfileSelectionVM.UpdateProfileCard(CurrentProfile);
+            App.SetAppProgressState(AppProgressState.NoProgress);
+            UpdateDiscordDetailStatus();
+            OnPropertyChanged(nameof(IsProfileInitialized));
+        });
+    }
+
+    private void OnProfileInitializationFailure(Profile inProfile)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (CurrentProfile is null || inProfile.FileName != CurrentProfile.FileName) return;
+
+            NavigateToStatus(AppStatus.Idle);
+            App.SetAppProgressState(AppProgressState.Error);
             ProfileSelectionVM.UpdateProfileCard(inProfile);
-            
+
             var dialog = new ContentDialog
             {
                 Title = new StackPanel
@@ -474,12 +481,9 @@ public partial class MainWindowModel : WindowModelBase
                 Content = inProfile.Status.FailureReason,
                 CloseButtonText = "Dismiss",
                 PrimaryButtonText = "Edit Profile",
-                PrimaryButtonCommand = new RelayCommand(() =>
-                {
-                    inProfile.OpenEditor();
-                })
+                PrimaryButtonCommand = new RelayCommand(() => inProfile.OpenEditor())
             };
-            
+
             _ = dialog.ShowAsync(MainWM.Window);
         });
     }
