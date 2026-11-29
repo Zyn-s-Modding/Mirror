@@ -1,0 +1,565 @@
+// Mirror addition to CUE4Parse (compiled in through Directory.Build.targets, the submodule is untouched).
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CUE4Parse.FileProvider.Vfs;
+using CUE4Parse.UE4.Shaders;
+using CUE4Parse.UE4.Shaders.Dxbc;
+
+namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
+
+public sealed class MaterialPinSet
+{
+    public readonly Dictionary<string, Sx[]> Pins = new();
+    public int ShadingModel = -1;
+    public int OutputCount;
+    public bool IsDeferred;
+    public bool IsLitTranslucent;
+    public Sx? OpacityMaskCondition;
+    public readonly List<string> Warnings = [];
+    public required SxFactory Factory;
+    public required MaterialShaderBinder Binder;
+    public required FUniformExpressionSet ExpressionSet;
+    public required DxbcShader Shader;
+    public int ShaderIndex;
+    public DxbcExecutionResult? Raw;
+}
+
+public static class MaterialShaderAnalyzer
+{
+    public static FMaterialResource? FindResource(UMaterialInterface material, string platformTag = "SM5")
+        => material.LoadedMaterialResources.FirstOrDefault(r => r.LoadedShaderMap?.ShaderPlatform.ToString().Contains(platformTag) == true);
+
+    public static MaterialPinSet? Analyze(IVfsFileProvider provider, UMaterialInterface material, int forceShader = -1)
+    {
+        var resource = FindResource(material);
+        var shaderMap = resource?.LoadedShaderMap;
+        if (shaderMap?.Content is not FMaterialShaderMapContent content) return null;
+
+        var set = content.MaterialCompilationOutput.UniformExpressionSet;
+        var resolver = FShaderLibraryResolver.For(provider);
+        var count = resolver.CountShaders(shaderMap);
+
+        var candidates = new List<(int Index, DxbcShader Shader, DxbcProgram Program)>();
+        for (var i = 0; i < count; i++)
+        {
+            if (forceShader >= 0 && i != forceShader) continue;
+            if (!resolver.TryGetShader(shaderMap, i, out var blob) || blob.Frequency != EShaderFrequency.SF_Pixel) continue;
+            var shader = DxbcShader.TryParse(blob.Raw);
+            if (shader == null || !shader.IsPixelShader || shader.IsDxil) continue;
+            if (shader.FindUniformBuffer("Material") < 0 && set.UniformPreshaderBufferSize > 0) continue;
+            candidates.Add((i, shader, DxbcProgram.Decode(shader.Program)));
+        }
+
+        if (candidates.Count == 0) return null;
+        if (candidates.Any(c => !IsAuxiliaryPass(c.Shader)))
+            candidates.RemoveAll(c => IsAuxiliaryPass(c.Shader));
+
+        var chosen = candidates
+            .OrderByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
+            .ThenBy(c => c.Shader.UniformBufferNames.Count(n => n is "OpaqueBasePass" or "TranslucentBasePass" or "MobileBasePass") == 0 ? 1 : 0)
+            .ThenBy(c => c.Program.Instructions.Count)
+            .First();
+
+        return AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index);
+    }
+
+    private static readonly string[] AuxiliaryPassBuffers = ["DistortionPass", "VelocityPass", "DepthPass", "CustomDepthPass"];
+
+    private static bool IsAuxiliaryPass(DxbcShader shader) => shader.UniformBufferNames.Any(n => AuxiliaryPassBuffers.Contains(n));
+
+    public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index)
+    {
+        var binder = new MaterialShaderBinder(shader, set);
+        var executor = new DxbcSymbolicExecutor(shader, program, binder);
+        var raw = executor.Run();
+        var f = executor.F;
+
+        var result = new MaterialPinSet { Factory = f, Binder = binder, ExpressionSet = set, Shader = shader, ShaderIndex = index, Raw = raw };
+        result.Warnings.AddRange(raw.Warnings.Distinct());
+
+        var memo = new Dictionary<int, Sx>();
+        Sx Clean(Sx x) => f.Rewrite(x, n => EngineIdiom(f, n) ?? VirtualSample(f, binder, n), memo);
+        var defaultMemo = new Dictionary<int, Sx>();
+        var unlitMemo = new Dictionary<int, Sx>();
+        Sx Resolve(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, false), defaultMemo);
+        Sx ResolveUnlit(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, true) ?? LightingSource(f, n), unlitMemo);
+
+        var anchored = raw.Outputs.ToDictionary(kv => kv.Key, kv => Clean(kv.Value));
+        var outputs = anchored.ToDictionary(kv => kv.Key, kv => Resolve(kv.Value));
+        Sx? O(int reg, int c) => outputs.TryGetValue((reg, c), out var v) ? v : null;
+        Sx? A(int reg, int c) => anchored.TryGetValue((reg, c), out var v) ? v : null;
+
+        var targets = shader.Outputs.Where(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)).ToList();
+        result.OutputCount = targets.Count;
+        result.IsDeferred = targets.Count >= 4 && shader.UniformBufferNames.Contains("OpaqueBasePass");
+
+        if (raw.DiscardConditions.Count > 0)
+            result.OpacityMaskCondition = raw.DiscardConditions.Select(x => Resolve(Clean(x))).Aggregate((a, b) => f.Op("or", a, b));
+
+        if (result.IsDeferred)
+        {
+            var tbnMemo = new Dictionary<int, Sx>();
+            Sx Tangent(Sx x) => f.Rewrite(x, n => TangentBasisIdentity(f, n), tbnMemo);
+
+            result.Pins["BaseColor"] = [StripSaturate(O(3, 0)), StripSaturate(O(3, 1)), StripSaturate(O(3, 2))];
+            result.Pins["Metallic"] = [StripSaturate(O(2, 0))];
+            result.Pins["Specular"] = [StripSaturate(O(2, 1))];
+            result.Pins["Roughness"] = [StripMinRoughness(StripSaturate(O(2, 2)))];
+            result.Pins["AmbientOcclusion"] = [StripSaturate(StripAoBounce(O(3, 3)))];
+            Sx? Emissive(int c) => O(0, c) is { } e ? StripEmissive(f, ResolveUnlit(e)) : null;
+            result.Pins["EmissiveColor"] = [Emissive(0), Emissive(1), Emissive(2)];
+
+            var n = new[] { O(1, 0), O(1, 1), O(1, 2) };
+            if (n.All(x => x != null))
+            {
+                var decoded = n.Select(x => DecodeUnorm(f, x!)).ToArray();
+                var tangent = decoded.Select(Tangent).ToArray();
+                result.Pins["Normal"] = StripNormalize(tangent);
+            }
+
+            var gbufferB = O(2, 3);
+            if (gbufferB is { IsConst: true })
+            {
+                var encoded = (int) MathF.Round(gbufferB.Float * 255f);
+                result.ShadingModel = encoded & 0xF;
+            }
+
+            for (var reg = 4; reg < targets.Count; reg++)
+                result.Pins[$"GBuffer{(char) ('A' + reg - 1)}"] = Enumerable.Range(0, 4).Select(c => O(reg, c) is { } g ? ResolveUnlit(g) : f.Float(0)).ToArray();
+        }
+        else
+        {
+            var color = new[] { A(0, 0), A(0, 1), A(0, 2) };
+            var alpha = A(0, 3);
+            if (FindFogInterpolant(color.Select(c => c != null ? Resolve(c) : null).ToArray()) is { } fog)
+            {
+                var fogMemo = new Dictionary<int, Sx>();
+                Sx NoFog(Sx x) => f.Rewrite(x, n => FogIdentity(f, n, fog), fogMemo);
+                color = color.Select(c => c != null ? NoFog(c) : null).ToArray();
+                if (alpha != null) alpha = NoFog(alpha);
+            }
+
+            var roots = color.Concat([alpha]).Where(x => x != null).Select(x => x!).ToArray();
+            var diffuse = FindAnchored(roots, "DiffuseOverrideParameter", 3);
+            var specular = FindAnchored(roots, "SpecularOverrideParameter", 3);
+            if (diffuse != null || specular != null)
+            {
+                result.IsLitTranslucent = true;
+                var d = diffuse?.Select(Resolve).ToArray();
+                var s = specular?.Select(Resolve).ToArray();
+                if (s != null && DecomposeF0(f, s) is { } split)
+                {
+                    result.Pins["BaseColor"] = split.BaseColor;
+                    result.Pins["Metallic"] = [split.Metallic];
+                    result.Pins["Specular"] = [split.Specular];
+                }
+                else
+                {
+                    if (d != null) result.Pins["BaseColor"] = d;
+                    result.Pins["Metallic"] = [f.Float(0)];
+                    if (s != null) result.Pins["Specular"] = [f.Op("div", s[0], f.Float(0.08f))];
+                }
+                if (FindAnchored(roots, "RoughnessOverrideParameter", 1) is { } roughness) result.Pins["Roughness"] = roughness.Select(x => StripMinRoughness(Resolve(x))).ToArray();
+                if (FindAnchored(roots, "AmbientOcclusionOverrideParameter", 1) is { } ao) result.Pins["AmbientOcclusion"] = ao.Select(Resolve).ToArray();
+                if (FindAnchored(roots, "NormalOverrideParameter", 3) is { } normal)
+                {
+                    var tbnMemo = new Dictionary<int, Sx>();
+                    result.Pins["Normal"] = normal.Select(x => f.Rewrite(Resolve(x), n => TangentBasisIdentity(f, n), tbnMemo)).ToArray();
+                }
+            }
+            else if (color.Any(c => c != null && ReadsLighting(c)))
+                result.Warnings.Add("lit translucency without material anchors: lighting removed, BaseColor not recovered");
+            color = color.Select(c => c != null ? ResolveUnlit(c) : null).ToArray();
+            if (alpha != null) alpha = Resolve(alpha);
+            if (alpha != null && IsThinTranslucentCoverage(alpha))
+                result.Warnings.Add("thin translucent: Opacity is derived from transmittance (1 - average), TransmittanceColor folded in");
+            if (targets.Count >= 2)
+            {
+                var transmittance = Enumerable.Range(0, 3).Select(c => A(1, c)).ToArray();
+                if (FindFogInterpolant(transmittance.Select(c => c != null ? Resolve(c) : null).ToArray()) is { } tfog)
+                {
+                    var tfogMemo = new Dictionary<int, Sx>();
+                    transmittance = transmittance.Select(c => c != null ? f.Rewrite(c, n => FogIdentity(f, n, tfog), tfogMemo) : null).ToArray();
+                }
+                result.Pins["DualBlendTransmittance"] = transmittance.Select(c => c != null ? Resolve(c) : f.Float(1)).ToArray();
+                result.Warnings.Add("thin translucent: Opacity and TransmittanceColor are folded into DualBlendTransmittance");
+            }
+
+            result.Pins["EmissiveColor"] = [StripEmissive(f, color[0]), StripEmissive(f, color[1]), StripEmissive(f, color[2])];
+            if (alpha != null) result.Pins["Opacity"] = [alpha];
+        }
+
+        foreach (var key in result.Pins.Keys.ToList())
+            result.Pins[key] = result.Pins[key].Select(x => x ?? f.Float(0)).ToArray();
+
+        return result;
+    }
+
+    private static bool IsThinTranslucentCoverage(Sx alpha)
+    {
+        var x = alpha.Is("saturate") ? alpha.Args[0] : alpha;
+        if (!x.Is("add")) return false;
+        var neg = x.Args.FirstOrDefault(a => a.Is("neg"));
+        if (neg == null || !x.Args.Any(a => a.IsFloat(1)) || !neg.Args[0].Is("dot")) return false;
+        var dot = neg.Args[0];
+        var half = dot.Args.Length / 2;
+        return dot.Args.Skip(half).All(a => a.IsConst && MathF.Abs(a.Float - 1f / 3f) < 1e-4f);
+    }
+
+    private static Sx? StripMinRoughness(Sx? x)
+    {
+        if (x == null) return null;
+        var inner = x.Is("saturate") ? x.Args[0] : x;
+        if (inner.Is("max") && inner.Args.Length == 2)
+        {
+            var clamp = inner.Args.FirstOrDefault(a => a.IsLeaf(MaterialShaderBinder.ViewCategory) && a.Label == "View.MinRoughness");
+            if (clamp != null) return inner.Args.First(a => a != clamp);
+        }
+        return x;
+    }
+
+    private static Sx? StripSaturate(Sx? x) => x is { Kind: SxKind.Op, Op: "saturate" } ? x.Args[0] : x;
+
+    private static Sx? StripEmissive(SxFactory f, Sx? x)
+    {
+        if (x == null) return null;
+        if (x.Is("max") && x.Args.Any(a => a.IsFloat(0))) return x.Args.First(a => !a.IsFloat(0));
+        return x;
+    }
+
+    private static Sx? StripAoBounce(Sx? x)
+    {
+        if (x == null || !x.Is("max")) return x;
+        var a = x.Args[0];
+        var b = x.Args[1];
+        if (a.IsConst) return a;
+        if (b.IsConst) return b;
+        if (b.Is("mul") && b.Args.Contains(a)) return a;
+        if (a.Is("mul") && a.Args.Contains(b)) return b;
+        return x;
+    }
+
+    private static Sx DecodeUnorm(SxFactory f, Sx x)
+    {
+        if (x.Is("add"))
+        {
+            var half = x.Args.FirstOrDefault(a => a.IsFloat(0.5f));
+            var other = x.Args.FirstOrDefault(a => a != half);
+            if (half != null && other != null && other.Is("mul"))
+            {
+                var k = other.Args.FirstOrDefault(a => a.IsFloat(0.5f));
+                var v = other.Args.FirstOrDefault(a => a != k);
+                if (k != null && v != null) return v;
+            }
+        }
+        return f.Op("add", f.Op("mul", x, f.Float(2)), f.Float(-1));
+    }
+
+    private static Sx[] StripNormalize(Sx[] v)
+    {
+        Sx? scale = null;
+        var result = new Sx[v.Length];
+        for (var i = 0; i < v.Length; i++)
+        {
+            var x = v[i];
+            if (x.Is("mul"))
+            {
+                var r = x.Args.FirstOrDefault(a => a.Is("rsq") && a.Args[0].Is("dot"));
+                if (r != null && (scale == null || scale == r))
+                {
+                    scale = r;
+                    result[i] = x.Args.First(a => a != r);
+                    continue;
+                }
+            }
+            return v;
+        }
+        return result;
+    }
+
+    private static Sx? EngineIdiom(SxFactory f, Sx n)
+    {
+        if (n.Is("select") && n.Args[0].Is("ult") && n.Args[0].Args[1] is var count && MaterialShaderBinder.IsCustomDataInput(count, "CUSTOM_DATA_COUNT"))
+        {
+            var data = n.Args[1];
+            if (data.IsLeaf(MaterialShaderBinder.CustomDataCategory) && data.Args.Length == 0)
+                return f.LeafWith(MaterialShaderBinder.CustomDataCategory, [n.Args[2]], data.A, 0, 0, data.Label);
+        }
+        if ((n.Is("ult") || n.Is("uge")) && n.Args[1] is var c2 && MaterialShaderBinder.IsCustomDataInput(c2, "CUSTOM_DATA_COUNT"))
+            return f.Int(n.Is("ult") ? -1 : 0);
+        if ((n.Is("ine") || n.Is("ieq")) && n.Args.Any(a => a.IsConst && a.Bits == 0))
+        {
+            var other = n.Args.First(a => !(a.IsConst && a.Bits == 0));
+            if (other.Is("ushr") && ReadsPageTable(other))
+                return f.Int(n.Is("ine") ? -1 : 0);
+        }
+        if (n.Is("frc") && n.Args[0].Is("mul"))
+        {
+            var m = n.Args[0];
+            if (m.Args.Any(a => a.IsConst && MathF.Abs(a.Float - 52.982918f) < 1e-3f) && m.Args.Any(a => a.Is("frc")))
+                return f.Float(0.5f);
+        }
+        return null;
+    }
+
+    private static Sx? VirtualSample(SxFactory f, MaterialShaderBinder binder, Sx n)
+    {
+        if (n.Kind != SxKind.Sample || !n.Op.StartsWith("sample") || n.Args.Length < 2) return null;
+        var resource = binder.MaterialTexture(n.A);
+        if (resource?.Kind != MaterialResourceKind.VirtualPhysical) return null;
+
+        var derivatives = new HashSet<Sx>();
+        var visited = new HashSet<int>();
+        CollectDerivativeArguments(n, derivatives, visited);
+        if (derivatives.Count == 0) return null;
+
+        var outside0 = OutsideSet(n.Args[0]);
+        var outside1 = OutsideSet(n.Args[1]);
+        var u = derivatives.Where(d => outside0.Contains(d) && !outside1.Contains(d)).OrderByDescending(Size).FirstOrDefault();
+        var v = derivatives.Where(d => outside1.Contains(d) && !outside0.Contains(d)).OrderByDescending(Size).FirstOrDefault();
+        if (u == null || v == null) return null;
+
+        return f.Sample("sample_vt", n.A, n.B, n.C, [StripVirtualScale(u), StripVirtualScale(v)], n.Label);
+    }
+
+    private static Sx StripVirtualScale(Sx x)
+    {
+        while (true)
+        {
+            if ((x.Is("mul") || x.Is("add")) && x.Args.Any(IsVirtualUniform))
+            {
+                x = x.Args.First(a => !IsVirtualUniform(a));
+                continue;
+            }
+            return x;
+        }
+    }
+
+    private static bool IsVirtualUniform(Sx x) => x.IsLeaf(MaterialShaderBinder.VirtualUniformCategory);
+
+    private static bool ReadsPageTable(Sx x, int depth = 6)
+    {
+        if (depth < 0) return false;
+        if (x.Kind == SxKind.Sample) return x.Op == "ld" && x.Label?.StartsWith("VTPageTable") == true;
+        return x.Args.Any(a => ReadsPageTable(a, depth - 1));
+    }
+
+    private static int Size(Sx x)
+    {
+        var seen = new HashSet<int>();
+        var stack = new Stack<Sx>();
+        stack.Push(x);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (!seen.Add(node.Id)) continue;
+            foreach (var a in node.Args) stack.Push(a);
+        }
+        return seen.Count;
+    }
+
+    private static void CollectDerivativeArguments(Sx node, HashSet<Sx> result, HashSet<int> visited)
+    {
+        if (!visited.Add(node.Id)) return;
+        if (node.Is("deriv_x") || node.Is("deriv_y"))
+        {
+            result.Add(node.Args[0]);
+            return;
+        }
+        foreach (var a in node.Args) CollectDerivativeArguments(a, result, visited);
+    }
+
+    private static HashSet<Sx> OutsideSet(Sx root)
+    {
+        var result = new HashSet<Sx>();
+        var stack = new Stack<Sx>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (!result.Add(node)) continue;
+            if (node.Is("deriv_x") || node.Is("deriv_y") || node.Kind == SxKind.Sample) continue;
+            foreach (var a in node.Args) stack.Push(a);
+        }
+        return result;
+    }
+
+    private static (Sx[] BaseColor, Sx Metallic, Sx Specular)? DecomposeF0(SxFactory f, Sx[] f0)
+    {
+        Sx? metallic = null;
+        Sx? k = null;
+        var baseColor = new Sx[f0.Length];
+        for (var c = 0; c < f0.Length; c++)
+        {
+            var x = f0[c];
+            if (!x.Is("add") || x.Args.Length != 2) return null;
+            var matched = false;
+            for (var side = 0; side < 2 && !matched; side++)
+            {
+                var kc = x.Args[side];
+                var prod = x.Args[1 - side];
+                if (!prod.Is("mul") || prod.Args.Length != 2) continue;
+                for (var m = 0; m < 2 && !matched; m++)
+                {
+                    var mc = prod.Args[m];
+                    var diff = prod.Args[1 - m];
+                    if (!diff.Is("add") || diff.Args.Length != 2) continue;
+                    for (var j = 0; j < 2; j++)
+                    {
+                        var negK = diff.Args[j];
+                        var isNeg = negK.Is("neg") && negK.Args[0] == kc || negK.IsConst && kc.IsConst && MathF.Abs(negK.Float + kc.Float) < 1e-6f;
+                        if (!isNeg) continue;
+                        if (metallic != null && metallic != mc || k != null && k != kc) continue;
+                        metallic = mc;
+                        k = kc;
+                        baseColor[c] = diff.Args[1 - j];
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched) return null;
+        }
+        if (metallic == null || k == null) return null;
+        Sx specular;
+        if (k.IsConst) specular = f.Float(k.Float / 0.08f);
+        else if (k.Is("mul") && k.Args.FirstOrDefault(a => a.IsConst && MathF.Abs(a.Float - 0.08f) < 1e-6f) is { } eight) specular = k.Args.First(a => a != eight);
+        else specular = f.Op("div", k, f.Float(0.08f));
+        return (baseColor, metallic, specular);
+    }
+
+    private static readonly string[] LightingResourcePrefixes =
+    [
+        "TranslucentBasePass.TranslucencyLightingVolume.",
+        "TranslucentBasePass.LumenParameters.",
+        "TranslucentBasePass.Shared.Reflection.",
+        "TranslucentBasePass.Shared.Forward.",
+        "TranslucentBasePass.Shared.PlanarReflection.",
+        "TranslucentBasePass.ForwardDirLightCloudShadow.",
+        "TranslucentBasePass.VolumetricCloud",
+        "TranslucentBasePass.AVSM.",
+        "View.SkyIrradianceEnvironmentMap",
+        "View.DistantSkyLightLutBufferSRV",
+        "View.VolumetricLightmap",
+        "OpaqueBasePass.Shared.",
+        "OpaqueBasePass.PreIntegratedGF",
+        "SingleLayerWater.",
+        "VirtualShadowMap.",
+        "ReflectionCapture"
+    ];
+
+    private static readonly HashSet<string> LightingViewMembers =
+    [
+        "View.SkyLightColor.x", "View.SkyLightColor.y", "View.SkyLightColor.z",
+        "View.DirectionalLightColor.x", "View.DirectionalLightColor.y", "View.DirectionalLightColor.z"
+    ];
+
+    private static bool IsLightingSample(Sx n) => n.Kind == SxKind.Sample && n.Label != null && LightingResourcePrefixes.Any(p => n.Label.StartsWith(p));
+
+    private static Sx? LightingSource(SxFactory f, Sx n)
+    {
+        if (IsLightingSample(n)) return f.Float(0);
+        if (n.IsLeaf(MaterialShaderBinder.ViewCategory) && n.Label != null && LightingViewMembers.Contains(n.Label)) return f.Float(0);
+        return null;
+    }
+
+    private static bool ReadsLighting(Sx root)
+    {
+        var seen = new HashSet<int>();
+        var stack = new Stack<Sx>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var n = stack.Pop();
+            if (!seen.Add(n.Id)) continue;
+            if (IsLightingSample(n)) return true;
+            foreach (var a in n.Args) stack.Push(a);
+        }
+        return false;
+    }
+
+    private static Sx? AnchorValue(SxFactory f, Sx n, bool unlit)
+    {
+        if (!MaterialShaderBinder.TryAnchor(n, out var member, out var index)) return null;
+        var anchor = MaterialShaderBinder.Anchors[member][index];
+        return f.Float(anchor.Scale && unlit ? 0f : anchor.Default);
+    }
+
+    private static Sx[]? FindAnchored(Sx[] roots, string member, int components)
+    {
+        var scaleIndex = Array.FindIndex(MaterialShaderBinder.Anchors[member], a => a.Scale);
+        var found = new Sx?[components];
+        var seen = new HashSet<int>();
+        var stack = new Stack<Sx>(roots);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (!seen.Add(node.Id)) continue;
+            foreach (var a in node.Args) stack.Push(a);
+            if (!node.Is("add") || node.Args.Length != 2) continue;
+            for (var side = 0; side < 2; side++)
+            {
+                var bias = node.Args[side];
+                var product = node.Args[1 - side];
+                if (!MaterialShaderBinder.TryAnchor(bias, out var bm, out var bi) || bm != member || bi >= components) continue;
+                if (!product.Is("mul") || product.Args.Length != 2) continue;
+                for (var k = 0; k < 2; k++)
+                    if (MaterialShaderBinder.TryAnchor(product.Args[k], out var sm, out var si) && sm == member && si == scaleIndex)
+                        found[bi] ??= product.Args[1 - k];
+            }
+        }
+        return found.All(x => x == null) ? null : found.Select(x => x ?? found.First(y => y != null)!).ToArray();
+    }
+
+    private static string? InputRegister(Sx n, out int component)
+    {
+        component = -1;
+        if (n.Kind != SxKind.Leaf || n.Op != "in" || n.Label == null) return null;
+        var dot = n.Label.LastIndexOf('.');
+        if (dot < 0 || dot != n.Label.Length - 2) return null;
+        component = "xyzw".IndexOf(n.Label[^1]);
+        return component < 0 ? null : n.Label[..dot];
+    }
+
+    private static string? FindFogInterpolant(Sx?[] color)
+    {
+        string? found = null;
+        foreach (var c in color)
+        {
+            if (c == null) return null;
+            string? candidate = null;
+            var terms = c.Is("add") ? c.Args : [c];
+            foreach (var term in terms)
+            {
+                if (!term.Is("mul")) continue;
+                foreach (var a in term.Args)
+                    if (InputRegister(a, out var comp) is { } reg && comp == 3 && reg.StartsWith("TEXCOORD"))
+                        candidate = reg;
+            }
+            if (candidate == null || (found != null && found != candidate)) return null;
+            found = candidate;
+        }
+        return found;
+    }
+
+    private static Sx? FogIdentity(SxFactory f, Sx n, string fog)
+    {
+        if (InputRegister(n, out var c) != fog) return null;
+        return f.Float(c == 3 ? 1 : 0);
+    }
+
+    private static Sx? TangentBasisIdentity(SxFactory f, Sx n)
+    {
+        if (n.Kind != SxKind.Leaf || n.Op != "in" || n.Label == null) return null;
+        var parts = n.Label.Split('.');
+        if (parts.Length != 2 || parts[1].Length != 1) return null;
+        var c = "xyzw".IndexOf(parts[1][0]);
+        return parts[0] switch
+        {
+            "TEXCOORD10" => f.Float(c == 0 ? 1 : 0),
+            "TEXCOORD11" => f.Float(c is 2 or 3 ? 1 : 0),
+            _ => null
+        };
+    }
+}

@@ -45,5 +45,17 @@ of its own for keeps the layout that entry gives it (`UE4/Versions/UnversionedLa
 | `UE4/Objects/RigVM/FRigVMMemoryStorageStruct.cs` | Asks the property bag below for its values. |
 | `UE4/Objects/StructUtils/FInstancedPropertyBag.cs` | Reads a property bag's values (RigVM memory) instead of skipping them. |
 
-All of these are general fixes, so they could also be offered to CUE4Parse upstream. Each one that
+## Material reconstruction (added)
+
+Rebuilds an editable material graph from a cooked material's compiled shaders. How it works is in
+`docs/MaterialReconstruction.md`.
+
+| File | Why |
+| --- | --- |
+| `UE4/Assets/Exports/Material/MaterialPreshader.cs` | Reads the uniform expression set's preshader bytecode. |
+| `UE4/Assets/Exports/Material/Reconstruction/*.cs` | Shader analysis and binding, the material function library and matcher, and the graph emitter. |
+| `UE4/Shaders/Dxbc/*.cs` | DXBC parsing, symbolic execution into expressions, and the UE 5.7 view and pass uniform layouts. |
+| `UE4/Shaders/FShaderLibraryResolver.cs` | Finds a material's shader maps and code in the shader libraries. |
+
+The fixes in the tables above are general, so they could also be offered to CUE4Parse upstream. Each one that
 lands there can be deleted here.
