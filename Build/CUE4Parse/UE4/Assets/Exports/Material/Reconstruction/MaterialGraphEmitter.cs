@@ -154,7 +154,9 @@ public sealed partial class MaterialGraphEmitter
         }
 
         Prune(roots, properties);
+        AddUnreferencedParameters();
         Layout(roots);
+        PlaceUnreferencedParameters();
 
         properties["ExpressionCollection"] = new JObject
         {
@@ -997,17 +999,8 @@ public sealed partial class MaterialGraphEmitter
         {
             if (textureIndex >= 0 && textureIndex < _referencedTextures.Length && _referencedTextures[textureIndex].TryLoad(out UTexture texture))
             {
-                var compression = texture.GetOrDefault<FName>("CompressionSettings").Text;
-                var srgb = texture.GetOrDefault("SRGB", true);
-                isVirtual |= texture.GetOrDefault("VirtualTextureStreaming", false);
-                type = compression switch
-                {
-                    var s when s.EndsWith("TC_Normalmap") => "Normal",
-                    var s when s.EndsWith("TC_Masks") => "Masks",
-                    var s when s.EndsWith("TC_Grayscale") || s.EndsWith("TC_Alpha") || s.EndsWith("TC_SingleFloat") || s.EndsWith("TC_HalfFloat") => srgb ? "Grayscale" : "LinearGrayscale",
-                    var s when s.EndsWith("TC_HDR") || s.EndsWith("TC_HDR_Compressed") || s.EndsWith("TC_VectorDisplacementmap") || s.EndsWith("TC_HDR_F32") => "LinearColor",
-                    _ => srgb ? "Color" : "LinearColor"
-                };
+                _samplerTypes[textureIndex] = SamplerTypeOf(texture, isVirtual);
+                return _samplerTypes[textureIndex];
             }
         }
         catch (Exception e)
@@ -1017,6 +1010,22 @@ public sealed partial class MaterialGraphEmitter
         if (isVirtual) type = "Virtual" + type;
         _samplerTypes[textureIndex] = type;
         return type;
+    }
+
+    private static string SamplerTypeOf(UTexture texture, bool isVirtual)
+    {
+        var compression = texture.GetOrDefault<FName>("CompressionSettings").Text;
+        var srgb = texture.GetOrDefault("SRGB", true);
+        isVirtual |= texture.GetOrDefault("VirtualTextureStreaming", false);
+        var type = compression switch
+        {
+            var s when s.EndsWith("TC_Normalmap") => "Normal",
+            var s when s.EndsWith("TC_Masks") => "Masks",
+            var s when s.EndsWith("TC_Grayscale") || s.EndsWith("TC_Alpha") || s.EndsWith("TC_SingleFloat") || s.EndsWith("TC_HalfFloat") => srgb ? "Grayscale" : "LinearGrayscale",
+            var s when s.EndsWith("TC_HDR") || s.EndsWith("TC_HDR_Compressed") || s.EndsWith("TC_VectorDisplacementmap") || s.EndsWith("TC_HDR_F32") => "LinearColor",
+            _ => srgb ? "Color" : "LinearColor"
+        };
+        return isVirtual ? "Virtual" + type : type;
     }
 
     private bool IsNormalTexture(Sx sample)
