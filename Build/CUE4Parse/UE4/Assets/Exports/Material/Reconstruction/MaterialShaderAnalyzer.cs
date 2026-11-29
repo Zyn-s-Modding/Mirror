@@ -23,6 +23,10 @@ public sealed class MaterialPinSet
     public required DxbcShader Shader;
     public int ShaderIndex;
     public DxbcExecutionResult? Raw;
+
+    /* The vertex factory the analysed shader was compiled for, which decides what each interpolant
+     * carries; empty for a shader that belongs to no vertex factory */
+    public string VertexFactory = "";
 }
 
 public static class MaterialShaderAnalyzer
@@ -40,7 +44,8 @@ public static class MaterialShaderAnalyzer
         var resolver = FShaderLibraryResolver.For(provider);
         var count = resolver.CountShaders(shaderMap);
 
-        var candidates = new List<(int Index, DxbcShader Shader, DxbcProgram Program)>();
+        var factories = VertexFactories(content);
+        var candidates = new List<(int Index, DxbcShader Shader, DxbcProgram Program, string Factory)>();
         for (var i = 0; i < count; i++)
         {
             if (forceShader >= 0 && i != forceShader) continue;
@@ -48,12 +53,18 @@ public static class MaterialShaderAnalyzer
             var shader = DxbcShader.TryParse(blob.Raw);
             if (shader == null || !shader.IsPixelShader || shader.IsDxil) continue;
             if (shader.FindUniformBuffer("Material") < 0 && set.UniformPreshaderBufferSize > 0) continue;
-            candidates.Add((i, shader, DxbcProgram.Decode(shader.Program)));
+            candidates.Add((i, shader, DxbcProgram.Decode(shader.Program), factories.TryGetValue(i, out var factory) ? factory : ""));
         }
 
         if (candidates.Count == 0) return null;
         if (candidates.Any(c => !IsAuxiliaryPass(c.Shader)))
             candidates.RemoveAll(c => IsAuxiliaryPass(c.Shader));
+
+        /* A material used with sprites has its particle inputs (colour, sub-UVs, dynamic parameters)
+         * only in a sprite vertex factory's shaders; every other vertex factory compiles them to
+         * defaults. So a sprite one is read when there is one. */
+        var sprite = SpriteFactories.FirstOrDefault(f => candidates.Any(c => c.Factory == f));
+        if (sprite != null) candidates.RemoveAll(c => c.Factory != sprite);
 
         var chosen = candidates
             .OrderByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
@@ -61,21 +72,36 @@ public static class MaterialShaderAnalyzer
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
 
-        return AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index);
+        return AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory);
+    }
+
+    public static readonly string[] SpriteFactories = ["FNiagaraSpriteVertexFactory", "FParticleSpriteVertexFactory", "FGPUSpriteVertexFactory"];
+
+    /* Which vertex factory each shader in the map was compiled for, by its index in the shader library */
+    private static Dictionary<int, string> VertexFactories(FMaterialShaderMapContent content)
+    {
+        var map = new Dictionary<int, string>();
+        foreach (var mesh in content.OrderedMeshShaderMaps ?? [])
+        {
+            var name = HashedNamesProvider.TryGetEntry(mesh.VertexFactoryTypeName.Hash, out var n) ? n : "";
+            foreach (var shader in mesh.Shaders ?? [])
+                map[shader.ResourceIndex] = name;
+        }
+        return map;
     }
 
     private static readonly string[] AuxiliaryPassBuffers = ["DistortionPass", "VelocityPass", "DepthPass", "CustomDepthPass"];
 
     private static bool IsAuxiliaryPass(DxbcShader shader) => shader.UniformBufferNames.Any(n => AuxiliaryPassBuffers.Contains(n));
 
-    public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index)
+    public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index, string vertexFactory = "")
     {
         var binder = new MaterialShaderBinder(shader, set);
         var executor = new DxbcSymbolicExecutor(shader, program, binder);
         var raw = executor.Run();
         var f = executor.F;
 
-        var result = new MaterialPinSet { Factory = f, Binder = binder, ExpressionSet = set, Shader = shader, ShaderIndex = index, Raw = raw };
+        var result = new MaterialPinSet { Factory = f, Binder = binder, ExpressionSet = set, Shader = shader, ShaderIndex = index, Raw = raw, VertexFactory = vertexFactory };
         result.Warnings.AddRange(raw.Warnings.Distinct());
 
         var memo = new Dictionary<int, Sx>();
@@ -100,7 +126,7 @@ public static class MaterialShaderAnalyzer
         if (result.IsDeferred)
         {
             var tbnMemo = new Dictionary<int, Sx>();
-            Sx Tangent(Sx x) => f.Rewrite(x, n => TangentBasisIdentity(f, n), tbnMemo);
+            Sx Tangent(Sx x) => f.Rewrite(x, n => TangentBasisIdentity(f, n, vertexFactory), tbnMemo);
 
             result.Pins["BaseColor"] = [StripSaturate(O(3, 0)), StripSaturate(O(3, 1)), StripSaturate(O(3, 2))];
             result.Pins["Metallic"] = [StripSaturate(O(2, 0))];
@@ -165,7 +191,7 @@ public static class MaterialShaderAnalyzer
                 if (FindAnchored(roots, "NormalOverrideParameter", 3) is { } normal)
                 {
                     var tbnMemo = new Dictionary<int, Sx>();
-                    result.Pins["Normal"] = normal.Select(x => f.Rewrite(Resolve(x), n => TangentBasisIdentity(f, n), tbnMemo)).ToArray();
+                    result.Pins["Normal"] = normal.Select(x => f.Rewrite(Resolve(x), n => TangentBasisIdentity(f, n, vertexFactory), tbnMemo)).ToArray();
                 }
             }
             else if (color.Any(c => c != null && ReadsLighting(c)))
@@ -549,12 +575,26 @@ public static class MaterialShaderAnalyzer
         return f.Float(c == 3 ? 1 : 0);
     }
 
-    private static Sx? TangentBasisIdentity(SxFactory f, Sx n)
+    private static Sx? TangentBasisIdentity(SxFactory f, Sx n, string vertexFactory)
     {
         if (n.Kind != SxKind.Leaf || n.Op != "in" || n.Label == null) return null;
         var parts = n.Label.Split('.');
         if (parts.Length != 2 || parts[1].Length != 1) return null;
         var c = "xyzw".IndexOf(parts[1][0]);
+
+        /* Sprites keep the tangent basis's first and last rows in xyz; the first row's w is the
+         * sub-image blend, which is no part of the basis */
+        if (SpriteFactories.Contains(vertexFactory))
+        {
+            if (c > 2) return null;
+            return parts[0] switch
+            {
+                "TANGENTX" or "TANGENTTOWORLD0" or "TEXCOORD10" => f.Float(c == 0 ? 1 : 0),
+                "TANGENTZ" or "TANGENTTOWORLD2" or "TEXCOORD11" => f.Float(c == 2 ? 1 : 0),
+                _ => null
+            };
+        }
+
         return parts[0] switch
         {
             "TEXCOORD10" => f.Float(c == 0 ? 1 : 0),

@@ -777,7 +777,9 @@ public sealed partial class MaterialGraphEmitter
         var semantic = dot > 0 ? label[..dot] : label;
         var c = dot > 0 ? "xyzw".IndexOf(label[dot + 1]) : 0;
 
-        if (semantic.StartsWith("TEXCOORD") && int.TryParse(semantic[8..], out var reg))
+        if (MaterialShaderAnalyzer.SpriteFactories.Contains(_pins.VertexFactory) && SpriteInput(semantic, c) is { } particle) return particle;
+
+        if (semantic.StartsWith("TEXCOORD") && int.TryParse(semantic[8..], out var reg) && !MaterialShaderAnalyzer.SpriteFactories.Contains(_pins.VertexFactory))
         {
             if (reg == 11 && c < 3) return Mask(Keyed("vnws", () => Out(Create("VertexNormalWS"), 0, 3)), c);
             if (reg == 11 && c == 3) return Custom("return Parameters.UnMirrored;", "TangentSign", 1);
@@ -807,6 +809,96 @@ public sealed partial class MaterialGraphEmitter
 
         Warnings.Add($"interpolant {label} emitted as 0");
         return Constant(0);
+    }
+
+    private Value TexCoord(int uv, int c) => Mask(Keyed($"uv:{uv}", () =>
+    {
+        var e = Create("TextureCoordinate");
+        e.Properties["CoordinateIndex"] = uv;
+        return Out(e, 0, 2);
+    }), c % 2);
+
+    private Value Particle(string type, int output = 0, int components = 1)
+    {
+        var node = Keyed("particle:" + type, () => Out(Create(type)));
+        return Keyed($"particle:{type}:{output}", () => new Value { Node = node.Node, Output = output, Components = components });
+    }
+
+    private Value ParticleColor(int c)
+    {
+        var color = Keyed("pcolor", () => Out(Create("ParticleColor"), 0, 4));
+        return new Value { Node = color.Node, Output = 1 + c, Source = color, Component = c };
+    }
+
+    private Value DynamicParameter(int index, int c)
+    {
+        var node = Keyed($"dynparam:{index}", () =>
+        {
+            var e = Create("DynamicParameter");
+            if (index > 0) e.Properties["ParameterIndex"] = index;
+            return Out(e, 4, 4);
+        });
+        return new Value { Node = node.Node, Output = c, Source = node, Component = c };
+    }
+
+    private Value SubUV(int output, int c) => Mask(Particle("ParticleSubUVProperties", output, output < 2 ? 2 : 1), output < 2 ? c % 2 : 0);
+
+    /* What a sprite vertex factory's interpolants carry (NiagaraSpriteVertexFactory.ush,
+     * ParticleSpriteVertexFactory.ush, ParticleGPUSpriteVertexFactory.ush). The base pass's own
+     * interpolants start at TEXCOORD7 in every one of them. */
+    private Value? SpriteInput(string semantic, int c)
+    {
+        var factory = _pins.VertexFactory;
+        var reg = semantic.StartsWith("TEXCOORD") && int.TryParse(semantic[8..], out var r) ? r : -1;
+
+        switch (semantic)
+        {
+            case "PARTICLE_SUBUVS": return SubUV(c < 2 ? 0 : 1, c);
+            case "PARTICLE_TIME": return Particle("ParticleRelativeTime");
+            case "PARTICLE_POSITION":
+                return c < 3 ? Mask(Particle("ParticlePositionWS", 0, 3), c) : Particle("ParticleRadius");
+            case "PARTICLE_VELOCITY":
+                return c < 3 ? Mask(Particle("ParticleDirection", 0, 3), c) : Particle("ParticleSpeed");
+            case "PARTICLE_SIZE": return Mask(Particle("ParticleSize", 0, 2), c);
+            case "PARTICLE_SPRITE_ROTATION": return Particle("ParticleSpriteRotation");
+            /* TANGENTTOWORLD0 and 2 compile to TEXCOORD10 and 11 (Common.ush); the first row's w is the
+             * sub-image blend in the sprite factories that keep it there */
+            case "TANGENTX" or "TANGENTTOWORLD0" or "TEXCOORD10" when c < 3: return Mask(Keyed("vtws", () => Out(Create("VertexTangentWS"), 0, 3)), c);
+            case "TANGENTZ" or "TANGENTTOWORLD2" or "TEXCOORD11" when c < 3: return Mask(Keyed("vnws", () => Out(Create("VertexNormalWS"), 0, 3)), c);
+            case "TANGENTTOWORLD0" or "TEXCOORD10" when c == 3 && factory != "FGPUSpriteVertexFactory": return SubUV(2, 0);
+        }
+
+        if (semantic.StartsWith("PARTICLE_DYNAMIC_PARAM"))
+        {
+            var suffix = semantic["PARTICLE_DYNAMIC_PARAM".Length..];
+            if (suffix.Length == 0) return DynamicParameter(0, c);
+            if (int.TryParse(suffix, out var dynamic)) return DynamicParameter(dynamic, c);
+        }
+
+        if (reg < 0 || reg >= 7) return null;
+        switch (factory)
+        {
+            case "FNiagaraSpriteVertexFactory":
+                if (reg == 0) return ParticleColor(c);
+                return TexCoord((reg - 1) * 2 + c / 2, c);
+            case "FParticleSpriteVertexFactory":
+                if (reg == 0) return SubUV(2, 0);
+                if (reg == 1) return DynamicParameter(0, c);
+                if (reg == 2) return ParticleColor(c);
+                return TexCoord((reg - 3) * 2 + c / 2, c);
+            case "FGPUSpriteVertexFactory":
+                if (reg == 4) return c switch
+                {
+                    0 => SubUV(2, 0),
+                    1 => Particle("ParticleRelativeTime"),
+                    2 => Particle("ParticleMotionBlurFade"),
+                    _ => Particle("ParticleRandom")
+                };
+                if (reg == 5) return ParticleColor(c);
+                if (reg < 4) return TexCoord(reg * 2 + c / 2, c);
+                return null;
+        }
+        return null;
     }
 
     private Value View(Sx x)
