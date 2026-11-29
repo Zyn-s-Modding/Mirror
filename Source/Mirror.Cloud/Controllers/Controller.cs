@@ -530,14 +530,6 @@ public partial class CloudApiController : ControllerBase
                 }
             }
 
-            /* A streaming virtual texture keeps its pixels as tiles in the chunk table, and what GetFirstMip
-             * hands back is not a mip of it. Decoded here and sent as plain BGRA8 at the cooked size, which
-             * the importer tells apart from an encoded mip by its length. */
-            if (texture.PlatformData is { FirstMipToSerialize: >= 0, VTData: { } virtualData } && virtualData.IsInitialized())
-            {
-                if (DecodeVirtualTexture(texture) is { } pixels) return File(pixels, contentType);
-            }
-
             if (texture.GetFirstMip()?.BulkData?.Data is { Length: > 0 } mipData)
                 return File(mipData, contentType);
         }
@@ -563,28 +555,6 @@ public partial class CloudApiController : ControllerBase
         }
 
         return File(textureData.Encode(ETextureFormat.Png, false, out _), "image/png");
-    }
-
-    private static byte[]? DecodeVirtualTexture(UTexture texture)
-    {
-        var decoded = texture.DecodeMip(0);
-        if (decoded is null) return null;
-
-        using var bitmap = decoded.ToSkBitmap();
-        using var bgra = bitmap.ColorType == SkiaSharp.SKColorType.Bgra8888 ? bitmap.Copy() : bitmap.Copy(SkiaSharp.SKColorType.Bgra8888);
-        if (bgra is null) return null;
-
-        var width = texture.PlatformData.SizeX;
-        var height = texture.PlatformData.SizeY;
-
-        if (bgra.Width == width && bgra.Height == height) return bgra.Bytes;
-        if (bgra.Width < width || bgra.Height < height) return null;
-
-        using var cropped = new SkiaSharp.SKBitmap(width, height, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Unpremul);
-        if (!bgra.ExtractSubset(cropped, new SkiaSharp.SKRectI(0, 0, width, height))) return null;
-
-        using var copy = cropped.Copy();
-        return copy.Bytes;
     }
 
     /* Return the source volume of a vector field, one FFloat16Color per voxel */
@@ -670,7 +640,6 @@ public partial class CloudApiController : ControllerBase
             }
 
             var answer = new JObject { ["exports"] = finalExports };
-            RestoreMaterialFunctionProperties(answer, provider);
 
             /* Written straight from the tree rather than turned into text and read back by the
              * binary middleware: the indented text is the slow half of a json answer */
