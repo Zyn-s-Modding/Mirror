@@ -911,6 +911,21 @@ public sealed partial class MaterialGraphEmitter
             e.Properties["bIgnorePause"] = true;
             return Out(e);
         });
+        var atmosphere = System.Text.RegularExpressions.Regex.Match(label, @"^View\.AtmosphereLightDirection\[(\d)\]\.([xyz])$");
+        if (atmosphere.Success)
+        {
+            var light = int.Parse(atmosphere.Groups[1].Value);
+            return Mask(Keyed($"atmolight:{light}", () =>
+            {
+                var e = Create("SkyAtmosphereLightDirection");
+                e.Properties["LightIndex"] = light;
+                return Out(e, 0, 3);
+            }), "xyz".IndexOf(atmosphere.Groups[2].Value[0]));
+        }
+        /* Integer members travel as their bits, the way the integer operations read them */
+        var name = label.StartsWith("View.") ? label[5..].Split('.', '[')[0] : "";
+        if (ViewUniformLayout57.Members.FirstOrDefault(m => m.Name == name) is { Kind: 'i' or 'u' })
+            return Custom($"return asfloat({label});", label, 1);
         return Custom($"return {label};", label, 1);
     }
 
@@ -923,6 +938,16 @@ public sealed partial class MaterialGraphEmitter
         if (label.StartsWith("Primitive.ActorWorldPositionHigh") && c >= 0) return Mask(Keyed("actorpos", () => Out(Create("ActorPositionWS"), 0, 3)), c);
         if (label.StartsWith("Primitive.ObjectWorldPositionLow") || label.StartsWith("Primitive.ActorWorldPositionLow")) return Constant(0);
         if (label == "Primitive.ObjectRadius") return Keyed("objradius", () => Out(Create("ObjectRadius")));
+        /* Where the primitive's local origin lands in the world */
+        if (label.StartsWith("Primitive.LocalOrigin") && c >= 0)
+            return Mask(Keyed("localorigin", () =>
+            {
+                var e = Create("TransformPosition");
+                e.Properties["TransformSourceType"] = "EMaterialPositionTransformSource::TRANSFORMPOSSOURCE_Local";
+                e.Properties["TransformType"] = "EMaterialPositionTransformSource::TRANSFORMPOSSOURCE_World";
+                Connect(e, "Input", ConstantVector([0, 0, 0]));
+                return Out(e, 0, 3);
+            }), c);
         var member = label.StartsWith("Primitive.") ? label["Primitive.".Length..] : label;
         return Custom($"return GetPrimitiveData(Parameters).{member};", label, 1);
     }
@@ -1426,10 +1451,20 @@ public sealed partial class MaterialGraphEmitter
     private Value EngineSample(Sx x)
     {
         var label = x.Label ?? $"t{x.A}";
-        var samplerLabel = _pins.Binder.SamplerLabel(x.B);
-        var args = x.Args.Select(Scalar).ToArray();
         var channel = "xyzw"[x.C & 3];
         var op = x.Op.Split("_o")[0];
+
+        /* EyeAdaptationLookup(): the exposure, element 0's x, of whichever pass buffer carries it.
+         * The buffer itself only exists in some passes, so the node is used rather than the read. */
+        if (op == "ld_structured" && label.EndsWith(".EyeAdaptationBuffer") && channel == 'x' && x.Args is [{ IsConst: true, Bits: 0 }, ..])
+            return Keyed("eyeadaptation", () => Out(Create("EyeAdaptation")));
+
+        /* Typed buffers (Buffer<float4>) load by a single index; the instruction repeats it */
+        if (op == "ld" && label is "View.WaterData" or "View.WaterIndirection" && x.Args.Length > 0)
+            return Custom($"return {label}.Load(asint(A)).{channel};", label, 1, [Scalar(x.Args[0])]);
+
+        var samplerLabel = _pins.Binder.SamplerLabel(x.B);
+        var args = x.Args.Select(Scalar).ToArray();
         string code = op switch
         {
             "sample" when args.Length >= 2 && samplerLabel != null => $"return {label}.Sample({samplerLabel}, {Vec(args.Length)}).{channel};",

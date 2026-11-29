@@ -105,7 +105,7 @@ public static class MaterialShaderAnalyzer
         result.Warnings.AddRange(raw.Warnings.Distinct());
 
         var memo = new Dictionary<int, Sx>();
-        Sx Clean(Sx x) => f.Rewrite(x, n => EngineIdiom(f, n) ?? VirtualSample(f, binder, n), memo);
+        Sx Clean(Sx x) => f.Rewrite(x, n => EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vertexFactory) ?? PrimitiveUniform(f, n), memo);
         var defaultMemo = new Dictionary<int, Sx>();
         var unlitMemo = new Dictionary<int, Sx>();
         Sx Resolve(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, false), defaultMemo);
@@ -573,6 +573,100 @@ public static class MaterialShaderAnalyzer
     {
         if (InputRegister(n, out var c) != fog) return null;
         return f.Float(c == 3 ? 1 : 0);
+    }
+
+    /* Niagara sprites only pass a dynamic parameter through when the emitter binds one, and the pixel
+     * shader falls back to 1 when the uniform's MaterialParamValidMask bit is clear. A material's
+     * DynamicParameter node carries that fallback itself, so the mask reads as every slot bound. */
+    private static Sx? SpriteUniform(SxFactory f, Sx n, string vertexFactory)
+    {
+        if (vertexFactory != "FNiagaraSpriteVertexFactory" || n.Kind != SxKind.Leaf || n.Label == null) return null;
+        return n.Label == "NiagaraSpriteVF[11].z" ? f.Const(0xF) : null;
+    }
+
+    /* Vertex factories that don't read the GPU scene (Niagara sprites, water) bind the primitive as a
+     * uniform buffer, FPrimitiveUniformShaderParameters, whose rows are named here the way the material
+     * compiler reads them through GetPrimitiveData. Positions are stored split in two (a tile and an
+     * offset, or a high and a low float) and are matched as the sum the shader rebuilds them with. */
+    private static bool PrimitiveRow(Sx n, out int row, out int c)
+    {
+        row = c = -1;
+        if (n.Kind != SxKind.Leaf || n.Op != MaterialShaderBinder.UniformCategory || n.Label is not { } label) return false;
+        if (!label.StartsWith("Primitive[") || label.Length < 4 || label[^2] != '.') return false;
+        var close = label.IndexOf(']');
+        if (close < 0 || !int.TryParse(label["Primitive[".Length..close], out row)) return false;
+        c = "xyzw".IndexOf(label[^1]);
+        return c >= 0;
+    }
+
+    private static bool OnlyRow(Sx n, int row, int c)
+    {
+        if (n.IsConst) return true;
+        if (PrimitiveRow(n, out var r, out var k)) return r == row && (c < 0 || k == c);
+        return n.Kind == SxKind.Op && n.Args.Length > 0 && n.Args.All(a => OnlyRow(a, row, c));
+    }
+
+    private static Sx? SplitPosition(Sx part, int highRow, int lowRow, out int c)
+    {
+        c = -1;
+        /* tile * UE_LWC_RENDER_TILE_SIZE, or the high float as it is */
+        if (PrimitiveRow(part, out var r, out c) && r == highRow) return part;
+        if (part.Is("mul") && part.Args.Length == 2)
+            foreach (var (a, b) in new[] { (part.Args[0], part.Args[1]), (part.Args[1], part.Args[0]) })
+                if (a.IsConst && Math.Abs(a.Float - 2097152f) < 1f && PrimitiveRow(b, out r, out c) && r == highRow)
+                    return b;
+        return null;
+    }
+
+    private static Sx? PrimitiveUniform(SxFactory f, Sx n)
+    {
+        Sx Field(string name) => f.Leaf(MaterialShaderBinder.PrimitiveCategory, 0, 0, 0, "Primitive." + name);
+        const string axes = "xyz";
+
+        if (n.Is("add") && n.Args.Length == 2)
+        {
+            foreach (var (a, b) in new[] { (n.Args[0], n.Args[1]), (n.Args[1], n.Args[0]) })
+            {
+                if (!PrimitiveRow(b, out var lowRow, out var lc) || lc > 2) continue;
+                /* ObjectWorldPosition (rows 23, 24) and ActorWorldPosition (25, 26) */
+                if ((lowRow == 24 || lowRow == 26) && SplitPosition(a, lowRow - 1, lowRow, out var hc) != null && hc == lc)
+                    return Field((lowRow == 24 ? "ObjectWorldPositionHigh." : "ActorWorldPositionHigh.") + axes[lc]);
+                /* The local origin: PositionHigh (row 1), kept to the tile it falls in, plus the
+                 * translation row of LocalToRelativeWorld (row 5) */
+                if (lowRow == 5 && OnlyRow(a, 1, lc) && !a.IsConst)
+                    return Field("LocalOrigin." + axes[lc]);
+            }
+        }
+
+        /* Large-world math carries the tile PositionHigh falls in on its own; the local origin above
+         * already stands for the whole position, so that tile adds nothing */
+        if (n.Is("round_ne") && n.Args.Length == 1 && OnlyRow(n.Args[0], 1, -1)) return f.Float(0);
+
+        if (!PrimitiveRow(n, out var row, out var k)) return null;
+        var axis = "xyzw"[k];
+        return (row, k) switch
+        {
+            /* Flags, read as none set, as the GPU scene path does (BindStructuredLoad) */
+            (0, 0) => f.Int(0),
+            (>= 2 and <= 4, _) => Field($"LocalToWorld.M[{row - 2}].{axis}"),
+            (5, < 3) => Field("LocalOrigin." + axis),
+            (>= 6 and <= 8, _) => Field($"WorldToLocal.M[{row - 6}].{axis}"),
+            (22, < 3) => Field("InvNonUniformScale." + axis),
+            (22, 3) => Field("ObjectBoundsX"),
+            (23, 3) => Field("ObjectRadius"),
+            (27, < 3) => Field("ObjectOrientation." + axis),
+            (28, _) => Field("NonUniformScale." + axis),
+            (29, < 3) => Field("PreSkinnedLocalBoundsMin." + axis),
+            (30, < 3) => Field("PreSkinnedLocalBoundsMax." + axis),
+            (32, < 3) => Field("LocalObjectBoundsMin." + axis),
+            (32, 3) => Field("ObjectBoundsY"),
+            (33, < 3) => Field("LocalObjectBoundsMax." + axis),
+            (33, 3) => Field("ObjectBoundsZ"),
+            (34, < 3) => Field("InstanceLocalBoundsCenter." + axis),
+            (35, < 3) => Field("InstanceLocalBoundsExtent." + axis),
+            (>= 41, _) => Field($"CustomPrimitiveData[{row - 41}].{axis}"),
+            _ => null
+        };
     }
 
     private static Sx? TangentBasisIdentity(SxFactory f, Sx n, string vertexFactory)

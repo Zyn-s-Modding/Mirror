@@ -252,6 +252,17 @@ public static class ViewUniformLayout57
         new("PostVolumeUserFlags", 5116, 1, 1, 'i'),
         new("EnvironmentComponentsFlags", 5120, 4, 1, 'i'),
         new("bPrimitiveAlphaHoldoutEnabled", 5136, 1, 1, 'u'),
+        /* Past here the cooked (bindless) layout gives every resource a slot of its own */
+        new("bShadingEnergyConservation", 5696, 1, 1, 'u'),
+        new("bShadingEnergyPreservation", 5700, 1, 1, 'u'),
+        new("WaterInfoTextureViewIndex", 5864, 1, 1, 'i'),
+        new("RectLightAtlasSizeAndInvSize", 5872, 4, 1, 'f'),
+        new("RectLightAtlasMaxMipLevel", 5888, 1, 1, 'f'),
+        new("IESAtlasSizeAndInvSize", 5920, 4, 1, 'f'),
+        new("BlueNoiseDimensions", 6000, 3, 1, 'i'),
+        new("BlueNoiseModuloMasks", 6016, 3, 1, 'i'),
+        new("TLASPreViewTranslationHigh", 6032, 3, 1, 'f'),
+        new("TLASPreViewTranslationLow", 6048, 3, 1, 'f'),
     ];
 
     public static readonly string[] Resources =
