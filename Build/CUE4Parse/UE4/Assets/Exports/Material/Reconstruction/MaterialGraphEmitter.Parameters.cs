@@ -20,7 +20,7 @@ public sealed partial class MaterialGraphEmitter
 
     private void AddUnreferencedParameters()
     {
-        if (_material is not UMaterial m || m.CachedExpressionData is not { } cached) return;
+        if (CachedData(_material) is not { } cached) return;
 
         var legacy = cached.TryGetValue(out FStructFallback parameters, "Parameters");
         if (!legacy) parameters = cached;

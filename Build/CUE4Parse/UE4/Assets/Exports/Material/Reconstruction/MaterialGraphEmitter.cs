@@ -69,9 +69,25 @@ public sealed partial class MaterialGraphEmitter
 
     private static FPackageIndex[] ReadReferencedTextures(UMaterialInterface material)
     {
-        if (material is UMaterial m && m.CachedExpressionData != null && m.CachedExpressionData.TryGetValue(out FPackageIndex[] textures, "ReferencedTextures"))
+        if (CachedData(material) is { } cached && cached.TryGetValue(out FPackageIndex[] textures, "ReferencedTextures"))
             return textures;
         return [];
+    }
+
+    /* An instance with a static permutation of its own is cooked with the cached data that permutation
+     * was compiled from: its own texture list, functions and parameters. Anything else reads its base
+     * material's. */
+    private static FStructFallback? CachedData(UMaterialInterface material)
+        => material.CachedExpressionData ?? BaseMaterial(material)?.CachedExpressionData;
+
+    public static UMaterial? BaseMaterial(UMaterialInterface? material)
+    {
+        for (var depth = 0; material != null && depth < 32; depth++)
+        {
+            if (material is UMaterial m) return m;
+            material = (material as UMaterialInstance)?.Parent as UMaterialInterface;
+        }
+        return null;
     }
 
     public JObject Build()
@@ -113,7 +129,7 @@ public sealed partial class MaterialGraphEmitter
             roots.Add(value.Node);
         }
 
-        if (_material is UMaterial { } attributeMaterial && attributeMaterial.GetOrDefault("bUseMaterialAttributes", false))
+        if (BaseMaterial(_material) is { } attributeMaterial && attributeMaterial.GetOrDefault("bUseMaterialAttributes", false))
         {
             var set = Create("SetMaterialAttributes");
             var inputs = new JArray { new JObject() };
@@ -828,8 +844,8 @@ public sealed partial class MaterialGraphEmitter
         if (!int.TryParse(label[(open + 1)..close], out var row)) return null;
         var c = "xyzw".IndexOf(label[^1]);
 
-        if (_material is not UMaterial m || m.CachedExpressionData == null) return null;
-        if (!m.CachedExpressionData.TryGetValue(out FStructFallback[] infos, "ParameterCollectionInfos") || slot >= infos.Length) return null;
+        if (CachedData(_material) is not { } cachedData) return null;
+        if (!cachedData.TryGetValue(out FStructFallback[] infos, "ParameterCollectionInfos") || slot >= infos.Length) return null;
         if (!infos[slot].TryGetValue(out FPackageIndex collectionIndex, "ParameterCollection")) return null;
         var collection = collectionIndex.Load<UObject>();
         if (collection == null) return null;

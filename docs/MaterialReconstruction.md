@@ -179,6 +179,34 @@ for an LWC input. Anything that does not check out exactly stays inline.
 
 Survey: 371/371 emit; M_BP_EasyFog (the only user): 588 -> 184 expressions, two 3-level noises.
 
+## Static switches from instances
+
+A base material's shaders are compiled with every static switch at its default, so a branch behind a
+switch that is off by default never reaches them. Two passes recover what the shaders leave out:
+
+- `MaterialGraphEmitter.Parameters.cs` adds every parameter in the cooked parameter list
+  (`CachedExpressionData.RuntimeEntries`) that the graph didn't produce, unconnected, with its default
+  (`ScalarValues`, `VectorValues`, `TextureValues`, `StaticSwitchValues`).
+- `MaterialPermutations.cs` finds the material's instances through the asset registry (`Parent` is
+  `AssetRegistrySearchable`). Each one with `bHasStaticPermutationResource` carries its own shader maps,
+  compiled with its switches: the base defaults overridden down its parent chain. One permutation is
+  kept per distinct set of switch values, each is analysed and emitted like a base material, and
+  `MaterialPermutationMerger.cs` lines their graphs up from each pin down. Where they agree, the node is
+  kept once; where the nodes have one shape, the merge goes on below them (operands of Add, Multiply,
+  Min and Max are turned to line up); where they part, a `StaticSwitchParameter` takes the switch whose
+  values split the permutations the way their graphs split, its True input from the permutations with
+  it on and its False input from the rest. Parameter values always come from the base material.
+
+Only the switch combinations the game ships are known. When every instance sets two switches together,
+the shaders can't tell which one gates a branch; the one whose name matches the pin or the parameters
+it gates is taken, and a warning says so. The endpoint merges by default; `permutations=false` returns
+the base material's graph alone.
+
+Office `M_Master`: 24 instances, 10 permutations, `UseDiffuse`, `Use Colour Mask?`, `UseMetal`,
+`UseRoughness`, `UseEmis`, `UseNormal` and `UseAO` rebuilt (`UseRoughness`/`UseNormal` are always set
+together). BackroomsCamcorder `M_Master`: 21 instances, 8 permutations, `Desaturate?`, `UseDirt` and
+`UseEmissive` rebuilt.
+
 ## Pipeline
 
 1. CUE4Parse: shader library lookup (material resource + resource index -> DXBC), UE header strip,

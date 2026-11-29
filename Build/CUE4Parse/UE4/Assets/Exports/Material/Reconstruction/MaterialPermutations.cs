@@ -1,0 +1,153 @@
+// Mirror addition to CUE4Parse (compiled in through Directory.Build.targets, the submodule is untouched).
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using CUE4Parse.FileProvider;
+using CUE4Parse.FileProvider.Vfs;
+using CUE4Parse.UE4.AssetRegistry;
+using CUE4Parse.UE4.Assets.Objects;
+using Newtonsoft.Json.Linq;
+
+namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
+
+/* Finds the compiled permutations of a material: its own, and one for every instance below it that
+ * overrides a static switch and so was cooked with shaders of its own. */
+public static class MaterialPermutations
+{
+    private static readonly ConditionalWeakTable<IFileProvider, Dictionary<string, List<string>>> Children = new();
+
+    /* What each static switch is when nothing overrides it, from the base material's parameter list */
+    public static Dictionary<string, bool> SwitchDefaults(UMaterial material)
+    {
+        var defaults = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        if (material.CachedExpressionData is not { } cached) return defaults;
+        if (!cached.TryGetAllValues(out FStructFallback[] entries, "RuntimeEntries")) return defaults;
+        var slot = (int) EMaterialParameterType.StaticSwitch;
+        if (slot >= entries.Length || !entries[slot].TryGetValue(out FMaterialParameterInfo[] infos, "ParameterInfoSet")) return defaults;
+        var values = cached.TryGetValue(out bool[] v, "StaticSwitchValues") ? v : [];
+        for (var i = 0; i < infos.Length; i++)
+            if (infos[i].Association == EMaterialParameterAssociation.GlobalParameter)
+                defaults[infos[i].Name.Text] = i < values.Length && values[i];
+        return defaults;
+    }
+
+    /* The switches a material was compiled with: the base material's defaults, overridden by each
+     * instance on the way down to this one */
+    public static Dictionary<string, bool> SwitchValues(UMaterialInterface material)
+    {
+        var chain = new List<UMaterialInstance>();
+        UMaterial? root = null;
+        for (UMaterialInterface? at = material; at != null && chain.Count < 32;)
+        {
+            if (at is UMaterial m) { root = m; break; }
+            if (at is not UMaterialInstance instance) break;
+            chain.Add(instance);
+            at = instance.Parent as UMaterialInterface;
+        }
+
+        var values = root != null ? SwitchDefaults(root) : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        for (var i = chain.Count - 1; i >= 0; i--)
+        {
+            if (chain[i].StaticParameters?.StaticSwitchParameters is not { } switches) continue;
+            foreach (var s in switches)
+                if (s.ParameterInfo is { Association: EMaterialParameterAssociation.GlobalParameter } info && s.bOverride)
+                    values[info.Name.Text] = s.Value;
+        }
+        return values;
+    }
+
+    /* Instances name their parent in the asset registry (Parent is AssetRegistrySearchable), so every
+     * material's instances are found without loading a package */
+    public static Dictionary<string, List<string>> InstanceIndex(IFileProvider provider)
+    {
+        lock (Children)
+        {
+            if (Children.TryGetValue(provider, out var cached)) return cached;
+            var index = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (path, file) in provider.Files)
+            {
+                if (!path.EndsWith("AssetRegistry.bin", StringComparison.OrdinalIgnoreCase) || path.Contains("Editor", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    var registry = new FAssetRegistryState(file.CreateReader());
+                    foreach (var asset in registry.PreallocatedAssetDataBuffers)
+                    {
+                        if (asset.TagsAndValues is null || !asset.AssetClass.Text.StartsWith("MaterialInstance", StringComparison.Ordinal)) continue;
+                        var parent = asset.TagsAndValues.FirstOrDefault(t => t.Key.Text == "Parent").Value;
+                        if (string.IsNullOrEmpty(parent)) continue;
+                        var quote = parent.IndexOf('\'');
+                        if (quote >= 0) parent = parent[(quote + 1)..].TrimEnd('\'', '"');
+                        if (!index.TryGetValue(parent, out var list)) index[parent] = list = [];
+                        list.Add(asset.ObjectPath);
+                    }
+                }
+                catch (Exception)
+                {
+                    /* A registry this can't read only means fewer permutations */
+                }
+            }
+            Children.Add(provider, index);
+            return index;
+        }
+    }
+
+    public static IEnumerable<string> Descendants(IFileProvider provider, string objectPath)
+    {
+        var index = InstanceIndex(provider);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>([objectPath]);
+        while (queue.Count > 0)
+        {
+            if (!index.TryGetValue(queue.Dequeue(), out var children)) continue;
+            foreach (var child in children)
+                if (seen.Add(child))
+                {
+                    queue.Enqueue(child);
+                    yield return child;
+                }
+        }
+    }
+
+    /* The base material's graph, merged with one from each distinct permutation its instances were
+     * cooked with. Returns the base graph unchanged when no instance has shaders of its own. */
+    public static JObject Reconstruct(IVfsFileProvider provider, UMaterial material, JObject baseGraph,
+        Func<MaterialPinSet, UMaterialInterface, JObject> build, int maxPermutations = 32)
+    {
+        var defaults = SwitchDefaults(material);
+        if (defaults.Count == 0) return baseGraph;
+
+        string Key(Dictionary<string, bool> switches) => string.Join(",", defaults.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .Select(k => k + "=" + (switches.TryGetValue(k, out var v) ? v : defaults[k])));
+
+        var permutations = new List<MaterialPermutation> { new() { Graph = baseGraph, Switches = defaults, Source = material.Name } };
+        var seen = new HashSet<string> { Key(defaults) };
+        var skipped = new List<string>();
+        foreach (var path in Descendants(provider, material.GetPathName()))
+        {
+            if (permutations.Count >= maxPermutations) { skipped.Add(path); continue; }
+            UMaterialInstance? instance;
+            try { instance = provider.LoadPackageObject<UMaterialInstance>(path); }
+            catch (Exception) { continue; }
+            if (instance is not { bHasStaticPermutationResource: true }) continue;
+
+            var switches = SwitchValues(instance);
+            if (!seen.Add(Key(switches))) continue;
+            try
+            {
+                if (MaterialShaderAnalyzer.Analyze(provider, instance) is not { } pins) continue;
+                permutations.Add(new MaterialPermutation { Graph = build(pins, instance), Switches = switches, Source = instance.Name });
+            }
+            catch (Exception)
+            {
+                seen.Remove(Key(switches));
+            }
+        }
+
+        if (permutations.Count == 1) return baseGraph;
+        var merged = MaterialPermutationMerger.Merge(permutations, material.Name, material.GetPathName().Split('.')[0]);
+        if (skipped.Count > 0)
+            ((JArray) merged["warnings"]!).Add($"only the first {maxPermutations} permutations were read; {skipped.Count} more instance(s) were left out");
+        return merged;
+    }
+}

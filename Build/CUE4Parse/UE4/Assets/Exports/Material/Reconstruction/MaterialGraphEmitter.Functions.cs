@@ -34,8 +34,8 @@ public sealed partial class MaterialGraphEmitter
     private Dictionary<string, int> ListedFunctions()
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        if (_material is not UMaterial m || m.CachedExpressionData == null) return counts;
-        if (!m.CachedExpressionData.TryGetValue(out FStructFallback[] infos, "FunctionInfos")) return counts;
+        if (CachedData(_material) is not { } cachedData) return counts;
+        if (!cachedData.TryGetValue(out FStructFallback[] infos, "FunctionInfos")) return counts;
         foreach (var info in infos)
         {
             if (!info.TryGetValue(out FPackageIndex function, "Function") || function.ResolvedObject?.GetPathName() is not { } path) continue;

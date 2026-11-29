@@ -52,7 +52,7 @@ public partial class CloudApiController
     }
 
     [HttpGet("export/material/reconstructed")]
-    public ActionResult GetReconstructedMaterial(string? path, bool? refresh)
+    public ActionResult GetReconstructedMaterial(string? path, bool? refresh, bool? permutations)
     {
         if (!IsBaseProfileReady || MainProfile is null) return NotInitializedResponse;
 
@@ -69,7 +69,7 @@ public partial class CloudApiController
         if (routeError is not null) return routeError;
         if (profile is null || !found) return NotFoundResponse;
 
-        var key = $"{profile.GetHashCode()}:{path}";
+        var key = $"{profile.GetHashCode()}:{path}:{permutations != false}";
         if (refresh != true && ReconstructedMaterials.TryGetValue(key, out var cached))
             return Content(cached, "application/json");
 
@@ -100,8 +100,17 @@ public partial class CloudApiController
         JObject result;
         try
         {
-            var emitter = new MaterialGraphEmitter(pins, material, profile.Provider, FunctionLibraryFor(profile.Provider.Versions));
+            var functions = FunctionLibraryFor(profile.Provider.Versions);
+            var emitter = new MaterialGraphEmitter(pins, material, profile.Provider, functions);
             result = emitter.Build();
+
+            /* Static switches only show the branch they take by default in the material's own shaders.
+             * Each instance cooked with switches of its own has shaders showing the other branch, so the
+             * graphs of all of them are merged into one with the switches put back. */
+            if (permutations != false)
+                result = MaterialPermutations.Reconstruct(profile.Provider, material, result,
+                    (instancePins, instance) => new MaterialGraphEmitter(instancePins, instance, profile.Provider, functions).Build());
+
             if (emitter.OpacityMaskClipValue is { } clip) result["opacityMaskClipValue"] = clip;
         }
         catch (Exception e)
