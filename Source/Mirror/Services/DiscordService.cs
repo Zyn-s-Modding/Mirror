@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 using DiscordRPC;
@@ -13,6 +14,16 @@ public class DiscordService : IService
 {
     private DiscordRpcClient? _client;
     private bool _isInitialized;
+
+    /* Discord takes a handful of presence updates every twenty seconds and drops the rest, so
+     * changes that come quicker than this are held and only the latest one is sent */
+    private static readonly TimeSpan SendInterval = TimeSpan.FromSeconds(4);
+
+    private readonly object _gate = new();
+    private DateTime _lastSent = DateTime.MinValue;
+    private Timer? _heldSend;
+    private string? _sentDetails;
+    private string? _sentState;
     
     private readonly RichPresence DefaultPresence = new()
     {
@@ -72,7 +83,7 @@ public class DiscordService : IService
             _client.Initialize();
             
             await Task.Delay(500);
-            _client.SetPresence(DefaultPresence);
+            Send();
             
             Log.Information("Button URL: {Url}", DISCORD_LINK);
         }
@@ -104,27 +115,67 @@ public class DiscordService : IService
         }
     }
     
+    /* The first line under the app's name, which says which profile is open */
     public void UpdateDetails(string Details)
     {
-        if (!_isInitialized || _client is null) return;
-        
-        var presence = DefaultPresence;
-        presence.Details = Details?.Length > 128 ? Details.Substring(0, 128) : Details;
-        
-        Log.Information($"Changing presence details to {presence.Details}");
-        
-        _client.SetPresence(presence);
+        lock (_gate) DefaultPresence.Details = Fit(Details);
+
+        Send();
     }
-    
+
+    /* The second line, which says what is being done in it */
     public void UpdateState(string State)
     {
+        lock (_gate) DefaultPresence.State = Fit(State);
+
+        Send();
+    }
+
+    /* Kept even before Discord is connected, so the presence it starts with is already the current one */
+    public string? CurrentState
+    {
+        get
+        {
+            lock (_gate) return DefaultPresence.State;
+        }
+    }
+
+    /* Discord's limit for either line */
+    private static string? Fit(string? text) => text is { Length: > 128 } ? text[..128] : text;
+
+    private void Send()
+    {
         if (!_isInitialized || _client is null) return;
-        
-        var presence = DefaultPresence;
-        presence.State = State;
-        
-        Log.Information($"Changing presence state to {presence.State}");
-        
-        _client.SetPresence(presence);
+
+        lock (_gate)
+        {
+            if (DefaultPresence.Details == _sentDetails && DefaultPresence.State == _sentState) return;
+
+            var wait = _lastSent + SendInterval - DateTime.UtcNow;
+
+            if (wait > TimeSpan.Zero)
+            {
+                _heldSend ??= new Timer(_ =>
+                {
+                    lock (_gate)
+                    {
+                        _heldSend?.Dispose();
+                        _heldSend = null;
+                    }
+
+                    Send();
+                }, null, wait, Timeout.InfiniteTimeSpan);
+
+                return;
+            }
+
+            _sentDetails = DefaultPresence.Details;
+            _sentState = DefaultPresence.State;
+            _lastSent = DateTime.UtcNow;
+
+            Log.Information("Changing presence to {Details} / {State}", _sentDetails, _sentState);
+
+            _client.SetPresence(DefaultPresence.Clone());
+        }
     }
 }

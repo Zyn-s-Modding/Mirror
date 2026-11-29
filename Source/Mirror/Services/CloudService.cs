@@ -28,6 +28,7 @@ public class CloudService : IService
                 if (args.PropertyName == nameof(API.IsRunning))
                 {
                     MainWM.UpdateAPIServiceStatusColor();
+                    Dispatcher.UIThread.Post(Bridge.RefreshConnection);
                 }
             };
         
@@ -36,6 +37,9 @@ public class CloudService : IService
         }
 
         RegisterBuilds();
+
+        /* Listening before anything can be sent, so no export goes untracked */
+        Bridge.Initialize();
 
         if (Settings.Cloud.RunHostedAPI)
         {

@@ -39,6 +39,7 @@ of its own for keeps the layout that entry gives it (`UE4/Versions/UnversionedLa
 
 | File | Why |
 | --- | --- |
+| `UE4/Objects/ControlRig/RigHierarchyElements.cs` | Reads control settings and parent constraints in the order rigs saved after the topology/data split write them (ControlRig `RigHierarchyTopology` on), so those rigs keep their bone parents. Control settings, offset and shape are public, and each parent constraint keeps its `ParentKey`. |
 | `UE4/Objects/RigVM/ERigVMOpCode.cs` | Adds the `ExecuteCallable` op. |
 | `UE4/Objects/RigVM/FRigVMByteCode.cs` | Reads `ExecuteCallable`, and callable names as FNames from `NativizedFunctionAsCallables` on. |
 | `UE4/Objects/RigVM/FRigVMMemoryStorageStruct.cs` | Asks the property bag below for its values. |

@@ -13,7 +13,7 @@ namespace Mirror.Cloud.Objects;
  *
  * Built the first time a provider is asked and again whenever it has mounted more since, which is
  * what its file count says. */
-internal sealed class PackagePathIndex
+public sealed class PackagePathIndex
 {
     private static readonly ConditionalWeakTable<BaseProvider, PackagePathIndex> Indexes = new();
     private static readonly object BuildGate = new();

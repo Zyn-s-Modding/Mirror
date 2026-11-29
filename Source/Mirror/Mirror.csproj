@@ -208,6 +208,9 @@
     <Compile Update="Windows\BuildLogWindow.cs">
       <DependentUpon>BuildLogWindow.axaml</DependentUpon>
     </Compile>
+    <Compile Update="Views\AssetBrowserView.cs">
+      <DependentUpon>AssetBrowserView.axaml</DependentUpon>
+    </Compile>
   </ItemGroup>
 
   <ItemGroup>

@@ -53,6 +53,11 @@
                         <fluent:SymbolIcon Symbol="Home" IconVariant="Filled" FontSize="20" />
                     </controls:NavigationViewItem>
                     
+                    <!-- Assets -->
+                    <controls:NavigationViewItem Height="56" Focusable="False" ToolTip.Tip="Assets" Tag="{x:Type views:AssetBrowserView}">
+                        <fluent:FluentIcon Icon="FolderOpen" FontSize="20" />
+                    </controls:NavigationViewItem>
+
                     <controls:NavigationViewItemSeparator IsVisible="False" Margin="0 5" CornerRadius="15"/>
 
                     <!-- Plugin -->

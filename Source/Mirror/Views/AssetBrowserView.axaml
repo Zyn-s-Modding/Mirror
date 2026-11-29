@@ -1,0 +1,1129 @@
+<UserControl
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:fluent="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
+    xmlns:controls="clr-namespace:Mirror.Controls"
+    xmlns:viewModels="clr-namespace:Mirror.ViewModels"
+    xmlns:assets="clr-namespace:Mirror.Models.Assets"
+    xmlns:bridge="clr-namespace:Mirror.Cloud.Objects;assembly=Mirror.Cloud"
+    xmlns:converters="clr-namespace:Mirror.Converters"
+
+    x:Class="Mirror.Views.AssetBrowserView"
+    x:DataType="viewModels:AssetBrowserViewModel"
+
+    Focusable="True"
+    Background="Transparent"
+
+    mc:Ignorable="d"
+    d:DesignWidth="1400"
+    d:DesignHeight="820">
+
+    <UserControl.Styles>
+        <!-- Surfaces, the same as the profile cards so the page reads as part of the app -->
+        <Style Selector="Border.Card">
+            <Setter Property="Background" Value="{DynamicResource ProfileCardBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ProfileCardBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+
+        <Style Selector="TextBlock.CardTitle">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="LetterSpacing" Value="0.6"/>
+            <Setter Property="Foreground" Value="#8d8d94"/>
+        </Style>
+
+        <Style Selector="TextBlock.Muted">
+            <Setter Property="Foreground" Value="{DynamicResource ProfileCardLastUsedForeground}"/>
+        </Style>
+
+        <Style Selector=":is(TextBlock).Mono">
+            <Setter Property="FontFamily" Value="Cascadia Mono,JetBrains Mono,Consolas,Menlo,monospace"/>
+        </Style>
+
+        <!-- Search bar, which lights up while it has focus -->
+        <Style Selector="Border.ControlBar">
+            <Setter Property="Background" Value="{DynamicResource ProfileCardBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ProfileCardBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.18"/>
+                </Transitions>
+            </Setter>
+        </Style>
+
+        <Style Selector="Border.ControlBar:focus-within">
+            <Setter Property="BorderBrush" Value="#1f66ff"/>
+        </Style>
+
+        <Style Selector="Border.ControlBar fluent|FluentIcon#SearchIcon">
+            <Setter Property="Opacity" Value="0.4"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+                </Transitions>
+            </Setter>
+        </Style>
+
+        <Style Selector="Border.ControlBar:focus-within fluent|FluentIcon#SearchIcon">
+            <Setter Property="Opacity" Value="1"/>
+            <Setter Property="Foreground" Value="#1f66ff"/>
+        </Style>
+
+        <Style Selector="TextBox.Bare">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style Selector="Button.BarAction">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- The search scope, a chip that is either on or off -->
+        <Style Selector="ToggleButton.ScopeChip">
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="10 0"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="#313138"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style Selector="ToggleButton.ScopeChip:checked /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#16233a"/>
+            <Setter Property="BorderBrush" Value="#2f5f9e"/>
+        </Style>
+
+        <!-- Connection to Unreal -->
+        <Style Selector="Ellipse.StatusDot">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="Height" Value="8"/>
+            <Setter Property="Fill" Value="#6b6b73"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style Selector="Ellipse.StatusDot.connected">
+            <Setter Property="Fill" Value="#5fcf80"/>
+        </Style>
+
+        <Style Selector="Ellipse.StatusDot.off">
+            <Setter Property="Fill" Value="#ef6c6c"/>
+        </Style>
+
+        <!-- Breathing, the page's sign that something is still going -->
+        <Style Selector=":is(Control).Breathe">
+            <Style.Animations>
+                <Animation Duration="0:0:1.2" IterationCount="Infinite" PlaybackDirection="Alternate" Easing="SineEaseInOut">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="0.25"/>
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="1.0"/>
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+
+        <!-- Breadcrumb -->
+        <Style Selector="Button.Crumb">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Padding" Value="7 4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Foreground" Value="#a9a9b0"/>
+        </Style>
+
+        <Style Selector="ItemsControl.Crumbs ContentPresenter:nth-last-child(1) Button.Crumb">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <!-- Asset rows. The export action shows itself on the row being pointed at -->
+        <Style Selector="ListBox.AssetList ListBoxItem">
+            <Setter Property="Padding" Value="10 0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Margin" Value="6 1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+        </Style>
+
+        <Style Selector="ListBox.AssetList ListBoxItem Button.RowAction">
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12"/>
+                </Transitions>
+            </Setter>
+        </Style>
+
+        <Style Selector="ListBox.AssetList ListBoxItem:pointerover Button.RowAction, ListBox.AssetList ListBoxItem:selected Button.RowAction">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+
+        <Style Selector="Button.RowAction">
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Background" Value="#202024"/>
+            <Setter Property="BorderBrush" Value="#313138"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+
+        <Style Selector="fluent|FluentIcon.FolderGlyph">
+            <Setter Property="Foreground" Value="#d9b26a"/>
+        </Style>
+
+        <Style Selector="fluent|FluentIcon.AssetGlyph">
+            <Setter Property="Foreground" Value="#9aa4b2"/>
+        </Style>
+
+        <Style Selector="fluent|FluentIcon.MapGlyph">
+            <Setter Property="Foreground" Value="#6fb3ff"/>
+        </Style>
+
+        <Style Selector="TreeView.FolderTree TreeViewItem">
+            <Setter Property="MinHeight" Value="30"/>
+        </Style>
+
+        <!-- Value chips, the same as the plugin page's version badges -->
+        <Style Selector="Border.Pill">
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="8 3"/>
+            <Setter Property="Background" Value="#1f1f23"/>
+            <Setter Property="BorderBrush" Value="#313138"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+        </Style>
+
+        <Style Selector="Border.Pill > TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="#9ea5ae"/>
+        </Style>
+
+        <Style Selector="Border.Pill.accent">
+            <Setter Property="Background" Value="#16233a"/>
+            <Setter Property="BorderBrush" Value="#2f5f9e"/>
+        </Style>
+
+        <Style Selector="Border.Pill.accent > TextBlock">
+            <Setter Property="Foreground" Value="#8fbaff"/>
+        </Style>
+
+        <!-- The main action. Blue like the app's create button, so there is one thing to press -->
+        <Style Selector="Button.Primary">
+            <Setter Property="Background" Value="#0095ff"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Height" Value="44"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+
+        <Style Selector="Button.Primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1d2a38"/>
+            <Setter Property="Foreground" Value="#6c7a8a"/>
+        </Style>
+
+        <Style Selector="Button.Ghost">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="12 0"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Background" Value="#1a1a1d"/>
+            <Setter Property="BorderBrush" Value="#2c2c31"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Activity: one colour per state, eased between -->
+        <Style Selector="Border.JobState">
+            <Setter Property="CornerRadius" Value="20"/>
+            <Setter Property="Padding" Value="9 3"/>
+            <Setter Property="Background" Value="#22262c"/>
+            <Setter Property="BorderBrush" Value="#3a4049"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.35" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.35" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+
+        <Style Selector="Border.JobState > TextBlock">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="#aab2bd"/>
+        </Style>
+
+        <Style Selector="Border.JobState.working">
+            <Setter Property="Background" Value="#16233a"/>
+            <Setter Property="BorderBrush" Value="#2f5f9e"/>
+        </Style>
+
+        <Style Selector="Border.JobState.working > TextBlock">
+            <Setter Property="Foreground" Value="#8fbaff"/>
+        </Style>
+
+        <Style Selector="Border.JobState.succeeded">
+            <Setter Property="Background" Value="#152417"/>
+            <Setter Property="BorderBrush" Value="#3f7a4a"/>
+        </Style>
+
+        <Style Selector="Border.JobState.succeeded > TextBlock">
+            <Setter Property="Foreground" Value="#79cf90"/>
+        </Style>
+
+        <Style Selector="Border.JobState.partial">
+            <Setter Property="Background" Value="#262011"/>
+            <Setter Property="BorderBrush" Value="#7a6330"/>
+        </Style>
+
+        <Style Selector="Border.JobState.partial > TextBlock">
+            <Setter Property="Foreground" Value="#e0b341"/>
+        </Style>
+
+        <Style Selector="Border.JobState.failed">
+            <Setter Property="Background" Value="#251617"/>
+            <Setter Property="BorderBrush" Value="#8a3f42"/>
+        </Style>
+
+        <Style Selector="Border.JobState.failed > TextBlock">
+            <Setter Property="Foreground" Value="#ef8a8a"/>
+        </Style>
+
+        <Style Selector="Ellipse.JobDot">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="Height" Value="8"/>
+            <Setter Property="Fill" Value="#6b6b73"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style Selector="Ellipse.JobDot.working">
+            <Setter Property="Fill" Value="#5a9dff"/>
+        </Style>
+
+        <Style Selector="Ellipse.JobDot.succeeded">
+            <Setter Property="Fill" Value="#5fcf80"/>
+        </Style>
+
+        <Style Selector="Ellipse.JobDot.partial">
+            <Setter Property="Fill" Value="#e0b341"/>
+        </Style>
+
+        <Style Selector="Ellipse.JobDot.failed">
+            <Setter Property="Fill" Value="#ef6c6c"/>
+        </Style>
+
+        <Style Selector="ListBox.JobList ListBoxItem">
+            <Setter Property="Padding" Value="10 8"/>
+            <Setter Property="Margin" Value="6 2"/>
+            <Setter Property="CornerRadius" Value="9"/>
+        </Style>
+
+        <!-- Quieter than the app's selection blue, which the state pills would be lost against -->
+        <Style Selector="ListBox.JobList ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1b2230"/>
+        </Style>
+
+        <Style Selector="ListBox.JobList ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#202938"/>
+        </Style>
+
+        <Style Selector="ListBox.JobList ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+
+        <Style Selector="ListBox.JobList ListBoxItem:selected /template/ Rectangle#SelectionIndicator">
+            <Setter Property="Fill" Value="#5a9dff"/>
+        </Style>
+
+        <Style Selector="GridSplitter.PanelSplitter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="Cursor" Value="SizeNorthSouth"/>
+        </Style>
+
+        <!-- Console rows, coloured the way the build log is -->
+        <Style Selector="ListBox.LogList ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="14 1"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+
+        <Style Selector=":is(TextBlock).LogText">
+            <Setter Property="FontFamily" Value="Cascadia Mono,JetBrains Mono,Consolas,Menlo,monospace"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="#c8ccd2"/>
+        </Style>
+
+        <Style Selector=":is(TextBlock).LogText.progress">
+            <Setter Property="Foreground" Value="#9aa4b2"/>
+        </Style>
+
+        <Style Selector=":is(TextBlock).LogText.notice">
+            <Setter Property="Foreground" Value="#6f7885"/>
+        </Style>
+
+        <Style Selector=":is(TextBlock).LogText.warning">
+            <Setter Property="Foreground" Value="#e0b341"/>
+        </Style>
+
+        <Style Selector=":is(TextBlock).LogText.error">
+            <Setter Property="Foreground" Value="#ef6c6c"/>
+        </Style>
+
+        <Style Selector=":is(TextBlock).LogText.success">
+            <Setter Property="Foreground" Value="#5fcf80"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <Style Selector="TextBlock.LogGutter">
+            <Setter Property="FontFamily" Value="Cascadia Mono,JetBrains Mono,Consolas,Menlo,monospace"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Foreground" Value="#4f5763"/>
+            <Setter Property="Margin" Value="0 0 12 0"/>
+        </Style>
+
+        <Style Selector="Border.LogCategory">
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="5 0"/>
+            <Setter Property="Margin" Value="0 1 8 1"/>
+            <Setter Property="Background" Value="#1b1e23"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+
+        <Style Selector="Border.LogCategory > TextBlock">
+            <Setter Property="FontFamily" Value="Cascadia Mono,JetBrains Mono,Consolas,Menlo,monospace"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="#7d8794"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid>
+        <!-- Background light, the same soft glow as the other main pages -->
+        <Border Height="420" Margin="250 260 250 0" Opacity="0.07"
+                IsHitTestVisible="False"
+                HorizontalAlignment="Stretch" VerticalAlignment="Top">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                    <GradientStop Color="White" Offset="0"/>
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.Effect>
+                <BlurEffect Radius="450"/>
+            </Border.Effect>
+        </Border>
+
+        <Grid x:Name="Page" Margin="14 0 18 16" RowDefinitions="Auto,*,Auto,0" IsVisible="{Binding !ShowEmptyState}">
+            <!-- Search, scope, how many, and who an export goes to -->
+            <Border Grid.Row="0"
+                    Classes="ControlBar"
+                    Height="52"
+                    ClipToBounds="True"
+                    Margin="0 0 0 12">
+                <Grid Background="Transparent">
+                    <controls:CursorEffectControl ClipToBounds="False"/>
+
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto,Auto" Margin="16 0 8 0">
+                        <fluent:FluentIcon Grid.Column="0"
+                                           x:Name="SearchIcon"
+                                           Icon="Search"
+                                           FontSize="19"
+                                           VerticalAlignment="Center"
+                                           IsHitTestVisible="False"/>
+
+                        <TextBox Grid.Column="1"
+                                 x:Name="SearchBox"
+                                 Classes="Bare"
+                                 IsEnabled="{Binding IsReady}"
+                                 Text="{Binding SearchText, Mode=TwoWay}"
+                                 Watermark="{Binding SearchWatermark}"
+                                 FontSize="14"
+                                 Margin="11 0 0 0">
+                            <TextBox.Resources>
+                                <ResourceDictionary>
+                                    <SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="Transparent"/>
+                                </ResourceDictionary>
+                            </TextBox.Resources>
+                        </TextBox>
+
+                        <Ellipse Grid.Column="2"
+                                 Classes="StatusDot Breathe"
+                                 Fill="#5a9dff"
+                                 Margin="10 0 4 0"
+                                 IsVisible="{Binding IsSearchRunning}"/>
+
+                        <Button Grid.Column="3"
+                                Classes="BarAction"
+                                Width="28"
+                                Height="28"
+                                IsVisible="{Binding IsSearching}"
+                                Command="{Binding ClearSearchCommand}"
+                                ToolTip.Tip="Clear search">
+                            <fluent:FluentIcon Icon="Dismiss" FontSize="15"/>
+                        </Button>
+
+                        <ToggleButton Grid.Column="4"
+                                      Classes="ScopeChip"
+                                      Margin="8 0 0 0"
+                                      IsVisible="{Binding CanSearchInFolder}"
+                                      IsChecked="{Binding SearchInFolder, Mode=TwoWay}"
+                                      ToolTip.Tip="Only search the folder that is open">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <fluent:FluentIcon Icon="FolderSearch" FontSize="15" VerticalAlignment="Center"/>
+                                <TextBlock Text="This folder" FontSize="12.5" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </ToggleButton>
+
+                        <TextBlock Grid.Column="5"
+                                   Text="{Binding TotalLabel}"
+                                   FontSize="13"
+                                   Margin="14 0 0 0"
+                                   VerticalAlignment="Center"
+                                   Classes="Muted"/>
+
+                        <Border Grid.Column="6"
+                                Width="1"
+                                Height="22"
+                                Margin="14 0"
+                                Background="{DynamicResource ProfileCardBorder}"/>
+
+                        <!-- Who is listening, and who an export goes to when more than one is -->
+                        <Button Grid.Column="7"
+                                Classes="BarAction"
+                                Height="36"
+                                Padding="11 0">
+                            <ToolTip.Tip>
+                                <TextBlock Text="{Binding Bridge.ConnectionDetail}" MaxWidth="320" TextWrapping="Wrap"/>
+                            </ToolTip.Tip>
+
+                            <Button.Flyout>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <StackPanel Width="300" Spacing="10" Margin="4">
+                                        <TextBlock Classes="CardTitle" Text="UNREAL EDITORS"/>
+
+                                        <TextBlock Text="{Binding Bridge.ConnectionDetail}"
+                                                   FontSize="13"
+                                                   TextWrapping="Wrap"
+                                                   Classes="Muted"
+                                                   IsVisible="{Binding Bridge.IsDisconnected}"/>
+
+                                        <ListBox ItemsSource="{Binding Bridge.Editors}"
+                                                 SelectedItem="{Binding Bridge.Target, Mode=TwoWay}"
+                                                 IsVisible="{Binding Bridge.IsConnected}"
+                                                 Background="Transparent"
+                                                 MaxHeight="240">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate x:DataType="bridge:BridgeEditor">
+                                                    <Grid ColumnDefinitions="Auto,*" Margin="0 4">
+                                                        <fluent:FluentIcon Grid.Column="0" Icon="WindowConsole" FontSize="18" Margin="0 0 10 0" VerticalAlignment="Center"/>
+
+                                                        <StackPanel Grid.Column="1" Spacing="2">
+                                                            <TextBlock Text="{Binding DisplayName}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock FontSize="11.5" Classes="Muted" TextTrimming="CharacterEllipsis">
+                                                                <Run Text="UE"/>
+                                                                <Run Text="{Binding Engine}"/>
+                                                                <Run Text=" ·  Reflection"/>
+                                                                <Run Text="{Binding PluginVersion}"/>
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+
+                                        <TextBlock FontSize="12"
+                                                   Classes="Muted"
+                                                   TextWrapping="Wrap"
+                                                   IsVisible="{Binding Bridge.HasSeveralEditors}"
+                                                   Text="Pick the one exports go to. With none picked, the first to ask takes them."/>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+
+                            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                                <Ellipse Classes="StatusDot"
+                                         Classes.connected="{Binding Bridge.IsConnected}"
+                                         Classes.off="{Binding !Bridge.IsCloudRunning}"/>
+
+                                <TextBlock Text="{Binding Bridge.ConnectionLabel}" FontSize="13.5" MaxWidth="220" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+
+                                <fluent:FluentIcon Icon="ChevronDown" FontSize="13" Opacity="0.5" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- The activity panel, with a dot while something is going -->
+                        <Button Grid.Column="8"
+                                Classes="BarAction"
+                                Width="38"
+                                Height="36"
+                                Margin="4 0 0 0"
+                                Command="{Binding ToggleActivityCommand}"
+                                ToolTip.Tip="Export activity">
+                            <Panel>
+                                <fluent:FluentIcon Icon="DocumentBulletList" FontSize="19" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+
+                                <Ellipse Width="7" Height="7"
+                                         Fill="#5a9dff"
+                                         Classes="Breathe"
+                                         HorizontalAlignment="Right"
+                                         VerticalAlignment="Top"
+                                         Margin="0 -2 -4 0"
+                                         IsVisible="{Binding Bridge.HasActiveJobs}"/>
+                            </Panel>
+                        </Button>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- Folders, what is in them, and what the picked asset is -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*" MinWidth="190" MaxWidth="300"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="5*" MinWidth="300"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="2.6*" MinWidth="270" MaxWidth="370"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Folder tree -->
+                <Border Grid.Column="0" Classes="Card">
+                    <Grid RowDefinitions="Auto,*">
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="16 14 12 8">
+                            <TextBlock Grid.Column="0" Classes="CardTitle" Text="FOLDERS" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <TreeView Grid.Row="1"
+                                  x:Name="FolderTree"
+                                  Classes="FolderTree"
+                                  Margin="4 0 4 8"
+                                  ItemsSource="{Binding Roots}"
+                                  SelectionChanged="OnFolderSelectionChanged">
+                            <TreeView.Styles>
+                                <Style Selector="TreeViewItem" x:DataType="assets:AssetFolder">
+                                    <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                </Style>
+                            </TreeView.Styles>
+
+                            <TreeView.ItemTemplate>
+                                <TreeDataTemplate x:DataType="assets:AssetFolder" ItemsSource="{Binding Children}">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" Background="Transparent">
+                                        <Grid.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="Export folder to UE" Click="ExportFolderFromTree">
+                                                    <MenuItem.Icon>
+                                                        <fluent:FluentIcon Icon="ArrowExportUp" FontSize="16"/>
+                                                    </MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem Header="Copy path" Click="CopyFolderPath">
+                                                    <MenuItem.Icon>
+                                                        <fluent:FluentIcon Icon="Copy" FontSize="16"/>
+                                                    </MenuItem.Icon>
+                                                </MenuItem>
+                                            </ContextMenu>
+                                        </Grid.ContextMenu>
+
+                                        <fluent:FluentIcon Grid.Column="0" Classes="FolderGlyph" Icon="Folder" IconVariant="Filled" FontSize="15" Margin="0 0 8 0" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding CountLabel}" FontSize="11" Classes="Muted" Margin="8 0 4 0" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </TreeDataTemplate>
+                            </TreeView.ItemTemplate>
+                        </TreeView>
+                    </Grid>
+                </Border>
+
+                <!-- What is in the folder, or what the search found -->
+                <Border Grid.Column="2" Classes="Card">
+                    <Grid RowDefinitions="Auto,Auto,*">
+                        <Grid Grid.Row="0" ColumnDefinitions="Auto,*" Margin="10 10 12 0">
+                            <Button Grid.Column="0"
+                                    Classes="BarAction"
+                                    Width="30"
+                                    Height="30"
+                                    Margin="0 0 4 0"
+                                    IsEnabled="{Binding HasCurrentFolder}"
+                                    Command="{Binding GoUpCommand}"
+                                    ToolTip.Tip="Up a folder">
+                                <fluent:FluentIcon Icon="ArrowUp" FontSize="15"/>
+                            </Button>
+
+                            <ScrollViewer Grid.Column="1"
+                                          HorizontalScrollBarVisibility="Hidden"
+                                          VerticalScrollBarVisibility="Disabled"
+                                          x:Name="CrumbScroller">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Classes="Crumb"
+                                            Command="{Binding NavigateCommand}"
+                                            CommandParameter="{x:Null}"
+                                            ToolTip.Tip="Every root">
+                                        <fluent:FluentIcon Icon="Home" FontSize="15"/>
+                                    </Button>
+
+                                    <ItemsControl Classes="Crumbs" ItemsSource="{Binding Breadcrumbs}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="assets:AssetFolder">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <fluent:FluentIcon Icon="ChevronRight" FontSize="12" Opacity="0.35" VerticalAlignment="Center"/>
+
+                                                    <Button Classes="Crumb"
+                                                            Content="{Binding Name}"
+                                                            Command="{Binding $parent[UserControl].((viewModels:AssetBrowserViewModel)DataContext).NavigateCommand}"
+                                                            CommandParameter="{Binding}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+
+                        <TextBlock Grid.Row="1"
+                                   Text="{Binding ListLabel}"
+                                   FontSize="12"
+                                   Classes="Muted"
+                                   Margin="18 4 18 8"
+                                   TextTrimming="CharacterEllipsis"/>
+
+                        <Panel Grid.Row="2">
+                            <ListBox x:Name="AssetList"
+                                     Classes="AssetList"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     Padding="0 0 0 8"
+                                     SelectionMode="Multiple"
+                                     ItemsSource="{Binding Items}"
+                                     SelectionChanged="OnAssetSelectionChanged"
+                                     DoubleTapped="OnAssetDoubleTapped">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="assets:AssetEntry">
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" MinHeight="38" Background="Transparent">
+                                            <Grid.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="Export to UE" Click="ExportFromMenu">
+                                                        <MenuItem.Icon>
+                                                            <fluent:FluentIcon Icon="ArrowExportUp" FontSize="16"/>
+                                                        </MenuItem.Icon>
+                                                    </MenuItem>
+                                                    <MenuItem Header="Open folder" Click="OpenFromMenu" IsVisible="{Binding IsFolder}">
+                                                        <MenuItem.Icon>
+                                                            <fluent:FluentIcon Icon="FolderOpen" FontSize="16"/>
+                                                        </MenuItem.Icon>
+                                                    </MenuItem>
+                                                    <Separator/>
+                                                    <MenuItem Header="Copy path" Click="CopyPathFromMenu">
+                                                        <MenuItem.Icon>
+                                                            <fluent:FluentIcon Icon="Copy" FontSize="16"/>
+                                                        </MenuItem.Icon>
+                                                    </MenuItem>
+                                                </ContextMenu>
+                                            </Grid.ContextMenu>
+
+                                            <Panel Grid.Column="0" Width="22" Margin="2 0 12 0" VerticalAlignment="Center">
+                                                <fluent:FluentIcon Classes="FolderGlyph" Icon="Folder" IconVariant="Filled" FontSize="18" IsVisible="{Binding IsFolder}"/>
+                                                <fluent:FluentIcon Classes="MapGlyph" Icon="Map" FontSize="18" IsVisible="{Binding IsMap}"/>
+                                                <fluent:FluentIcon Classes="AssetGlyph" Icon="Document" FontSize="18" IsVisible="{Binding IsPlainAsset}"/>
+                                            </Panel>
+
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1" Margin="0 4">
+                                                <TextBlock Text="{Binding Name}" FontSize="13.5" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding Location}"
+                                                           IsVisible="{Binding HasLocation}"
+                                                           FontSize="11.5"
+                                                           Classes="Muted"
+                                                           TextTrimming="LeadingCharacterEllipsis"/>
+                                            </StackPanel>
+
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding Trailing}"
+                                                       FontSize="12"
+                                                       Classes="Muted"
+                                                       Margin="12 0"
+                                                       VerticalAlignment="Center"/>
+
+                                            <Button Grid.Column="3"
+                                                    Classes="RowAction"
+                                                    IsVisible="{Binding IsAsset}"
+                                                    Command="{Binding $parent[ListBox].((viewModels:AssetBrowserViewModel)DataContext).ExportCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    ToolTip.Tip="Export To UE">
+                                                <fluent:FluentIcon Icon="ArrowExportUp" FontSize="15"/>
+                                            </Button>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <TextBlock Text="Nothing in here"
+                                       FontSize="14"
+                                       Classes="Muted"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       IsVisible="{Binding IsFolderEmpty}"/>
+                        </Panel>
+                    </Grid>
+                </Border>
+
+                <!-- The picked asset -->
+                <Border Grid.Column="4" Classes="Card">
+                    <Panel>
+                        <!-- One asset -->
+                        <Grid RowDefinitions="*,Auto" IsVisible="{Binding HasDetails}">
+                            <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Disabled" Margin="0 0 0 96" DataContext="{Binding Details}">
+                                <StackPanel Margin="20 20 20 12" Spacing="18" x:DataType="assets:AssetDetails">
+                                    <Grid ColumnDefinitions="Auto,*">
+                                        <Border Grid.Column="0"
+                                                Width="52" Height="52"
+                                                CornerRadius="12"
+                                                Background="#1c1c20"
+                                                BorderBrush="#2b2b30"
+                                                BorderThickness="1"
+                                                Margin="0 0 14 0"
+                                                VerticalAlignment="Top">
+                                            <fluent:FluentIcon Classes="AssetGlyph" Icon="Cube" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+
+                                        <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding WrappableName}" FontSize="17" FontWeight="DemiBold" TextWrapping="Wrap"/>
+
+                                            <WrapPanel ItemSpacing="6" LineSpacing="6">
+                                                <Border Classes="Pill accent" Classes.Breathe="{Binding IsReading}">
+                                                    <TextBlock Text="{Binding ClassLabel}" TextTrimming="CharacterEllipsis" MaxWidth="220"/>
+                                                </Border>
+
+                                                <Border Classes="Pill">
+                                                    <TextBlock Text="{Binding SizeLabel}"/>
+                                                </Border>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Classes="CardTitle" Text="PATH"/>
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <SelectableTextBlock Grid.Column="0" Text="{Binding Path}" FontSize="12" TextWrapping="Wrap" Classes="Mono" Foreground="#c8ccd2"/>
+                                            <Button Grid.Column="1" Classes="BarAction" Width="28" Height="28" Margin="6 -4 -6 0" VerticalAlignment="Top"
+                                                    Command="{Binding $parent[UserControl].((viewModels:AssetBrowserViewModel)DataContext).CopyPathCommand}"
+                                                    CommandParameter="{x:Null}"
+                                                    ToolTip.Tip="Copy path">
+                                                <fluent:FluentIcon Icon="Copy" FontSize="14"/>
+                                            </Button>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <!-- Where it lands, which the editor works out from its own redirects -->
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Classes="CardTitle" Text="LANDS AT"/>
+                                        <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsLandingKnown}">
+                                            <SelectableTextBlock Grid.Column="0" Text="{Binding LandsAt}" FontSize="12" TextWrapping="Wrap" Classes="Mono" Foreground="#8fbaff"/>
+                                            <Button Grid.Column="1" Classes="BarAction" Width="28" Height="28" Margin="6 -4 -6 0" VerticalAlignment="Top"
+                                                    Command="{Binding $parent[UserControl].((viewModels:AssetBrowserViewModel)DataContext).CopyLandingCommand}"
+                                                    ToolTip.Tip="Copy where it lands">
+                                                <fluent:FluentIcon Icon="Copy" FontSize="14"/>
+                                            </Button>
+                                        </Grid>
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Ellipse Grid.Column="0" Classes="StatusDot Breathe" Fill="#5a9dff" Margin="0 0 8 0" IsVisible="{Binding IsAskingWhere}"/>
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding LandingNote}"
+                                                       FontSize="11.5"
+                                                       Classes="Muted"
+                                                       TextWrapping="Wrap"
+                                                       VerticalAlignment="Center"/>
+                                            <Button Grid.Column="2"
+                                                    Classes="BarAction"
+                                                    Padding="8 2"
+                                                    Margin="6 0 -6 0"
+                                                    VerticalAlignment="Center"
+                                                    IsVisible="{Binding CanAskAgain}"
+                                                    Command="{Binding $parent[UserControl].((viewModels:AssetBrowserViewModel)DataContext).AskWhereAgainCommand}">
+                                                <TextBlock Text="Ask again" FontSize="11.5" Foreground="#8fbaff"/>
+                                            </Button>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="8" IsVisible="{Binding HasExportSection}">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0" Classes="CardTitle" Text="EXPORTS"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding ExportCountLabel}" FontSize="11.5" Classes="Muted" IsVisible="{Binding HasExports}"/>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding ReadError}" IsVisible="{Binding HasReadError}" FontSize="12" Foreground="#ef8a8a" TextWrapping="Wrap"/>
+
+                                        <ItemsControl ItemsSource="{Binding Exports}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="assets:AssetExportInfo">
+                                                    <Grid ColumnDefinitions="*,Auto" Margin="0 3">
+                                                        <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="12.5" TextTrimming="CharacterEllipsis"
+                                                                   FontWeight="{Binding IsMain, Converter={x:Static converters:AssetConverters.MainWeight}}"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding Class}" FontSize="12" Classes="Muted" Margin="10 0 0 0" MaxWidth="150" TextTrimming="CharacterEllipsis"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+
+                        <!-- Several -->
+                        <StackPanel IsVisible="{Binding HasMultipleSelection}" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24 0 24 80">
+                            <Border Width="64" Height="64" CornerRadius="16" Background="#1c1c20" BorderBrush="#2b2b30" BorderThickness="1" HorizontalAlignment="Center">
+                                <fluent:FluentIcon Classes="AssetGlyph" Icon="BoxMultiple" FontSize="28" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock HorizontalAlignment="Center" FontSize="17" FontWeight="DemiBold">
+                                <Run Text="{Binding SelectionCount}"/>
+                                <Run Text="assets selected"/>
+                            </TextBlock>
+                            <TextBlock HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" FontSize="12.5" Classes="Muted"
+                                       Text="They go to Unreal as one export, imported one after another."/>
+                        </StackPanel>
+
+                        <!-- Nothing yet -->
+                        <StackPanel IsVisible="{Binding !HasSelection}" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="28 0">
+                            <fluent:FluentIcon Icon="ArrowExportUp" FontSize="34" Opacity="0.25" HorizontalAlignment="Center"/>
+                            <TextBlock HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" FontSize="13" Classes="Muted"
+                                       Text="Pick an asset to see what it is, then send it to Unreal with Export To UE."/>
+                        </StackPanel>
+
+                        <!-- The action, pinned to the bottom of the card -->
+                        <StackPanel VerticalAlignment="Bottom" Margin="20 0 20 18" Spacing="8" IsVisible="{Binding HasSelection}">
+                            <Button Classes="Primary HoverLift"
+                                    Command="{Binding ExportSelectedCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <fluent:FluentIcon Icon="ArrowExportUp" FontSize="18" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding ExportLabel}" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
+                            <TextBlock HorizontalAlignment="Center" FontSize="11.5" Classes="Muted" TextTrimming="CharacterEllipsis">
+                                <Run Text="to"/>
+                                <Run Text="{Binding Bridge.TargetLabel}"/>
+                            </TextBlock>
+                        </StackPanel>
+                    </Panel>
+                </Border>
+            </Grid>
+
+            <!-- Dragged to give the log more room, or the browser -->
+            <GridSplitter Grid.Row="2"
+                          Classes="PanelSplitter"
+                          ResizeDirection="Rows"
+                          IsVisible="{Binding IsActivityOpen}"/>
+
+            <!-- What has been sent, and what Reflection said about it -->
+            <Border Grid.Row="3"
+                    Classes="Card"
+                    IsVisible="{Binding IsActivityOpen}">
+                <Grid RowDefinitions="Auto,*">
+                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="16 10 10 6">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Classes="CardTitle" Text="EXPORT ACTIVITY" VerticalAlignment="Center"/>
+                            <Ellipse Classes="JobDot working Breathe" IsVisible="{Binding Bridge.HasActiveJobs}"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                            <CheckBox x:Name="FollowOutput" Content="Follow output" FontSize="12.5" IsChecked="True" Cursor="Hand" Margin="0 0 6 0"/>
+
+                            <Button Classes="Ghost" Click="CopyJobLog" IsEnabled="{Binding HasSelectedJob}" ToolTip.Tip="Copy this export's log">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <fluent:FluentIcon Icon="Copy" FontSize="14" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Copy" FontSize="12.5" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button Classes="Ghost" Command="{Binding ClearFinishedCommand}" IsEnabled="{Binding Bridge.HasFinishedJobs}" ToolTip.Tip="Take finished exports off the list">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <fluent:FluentIcon Icon="Broom" FontSize="14" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Clear" FontSize="12.5" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button Classes="BarAction" Width="32" Height="32" Command="{Binding ToggleActivityCommand}" ToolTip.Tip="Hide">
+                                <fluent:FluentIcon Icon="ChevronDown" FontSize="14"/>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid Grid.Row="1" ColumnDefinitions="300,*" Margin="0 0 0 0">
+                        <!-- Exports -->
+                        <Panel Grid.Column="0">
+                            <ListBox Classes="JobList"
+                                     Background="Transparent"
+                                     ItemsSource="{Binding Bridge.Jobs}"
+                                     SelectedItem="{Binding SelectedJob, Mode=TwoWay}">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="assets:ExportJobItem">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Ellipse Grid.Column="0"
+                                                     Classes="JobDot"
+                                                     Classes.working="{Binding IsBusy}"
+                                                     Classes.Breathe="{Binding IsBusy}"
+                                                     Classes.succeeded="{Binding IsSucceeded}"
+                                                     Classes.partial="{Binding IsPartial}"
+                                                     Classes.failed="{Binding IsFailed}"
+                                                     Margin="2 0 12 0"/>
+
+                                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Classes="Muted" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8 0 0 0">
+                                                <Border Classes="JobState"
+                                                        Classes.working="{Binding IsBusy}"
+                                                        Classes.succeeded="{Binding IsSucceeded}"
+                                                        Classes.partial="{Binding IsPartial}"
+                                                        Classes.failed="{Binding IsFailed}"
+                                                        HorizontalAlignment="Right">
+                                                    <TextBlock Text="{Binding StateLabel}"/>
+                                                </Border>
+
+                                                <Grid ColumnDefinitions="*,Auto" HorizontalAlignment="Right">
+                                                    <TextBlock Grid.Column="0" Text="{Binding Elapsed}" FontSize="11" Classes="Muted Mono" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                    <Button Grid.Column="1"
+                                                            Classes="BarAction"
+                                                            Padding="4 0"
+                                                            Height="18"
+                                                            Margin="6 0 0 0"
+                                                            IsVisible="{Binding CanCancel}"
+                                                            Command="{Binding $parent[UserControl].((viewModels:AssetBrowserViewModel)DataContext).CancelJobCommand}"
+                                                            CommandParameter="{Binding}"
+                                                            ToolTip.Tip="Cancel">
+                                                        <fluent:FluentIcon Icon="Dismiss" FontSize="11"/>
+                                                    </Button>
+                                                </Grid>
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <TextBlock Text="Exports show up here"
+                                       FontSize="12.5"
+                                       Classes="Muted"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       IsVisible="{Binding !Bridge.HasJobs}"/>
+                        </Panel>
+
+                        <!-- Console -->
+                        <Border Grid.Column="1"
+                                Margin="4 0 10 10"
+                                CornerRadius="10"
+                                Background="#0f1114"
+                                BorderBrush="#262b31"
+                                BorderThickness="1"
+                                ClipToBounds="True">
+                            <Panel>
+                                <ListBox x:Name="LogList"
+                                         Classes="LogList"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         Padding="0 8"
+                                         SelectionMode="Multiple"
+                                         ItemsSource="{Binding SelectedJob.Lines}">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="assets:ExportLogLine">
+                                            <Grid ColumnDefinitions="Auto,Auto,*">
+                                                <TextBlock Grid.Column="0" Classes="LogGutter" Text="{Binding Time}"/>
+
+                                                <Border Grid.Column="1" Classes="LogCategory" IsVisible="{Binding HasCategory}">
+                                                    <TextBlock Text="{Binding Category}"/>
+                                                </Border>
+
+                                                <SelectableTextBlock Grid.Column="2"
+                                                                     Classes="LogText"
+                                                                     Classes.progress="{Binding IsProgress}"
+                                                                     Classes.notice="{Binding IsNotice}"
+                                                                     Classes.warning="{Binding IsWarning}"
+                                                                     Classes.error="{Binding IsError}"
+                                                                     Classes.success="{Binding IsSuccess}"
+                                                                     Text="{Binding Text}"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+
+                                <TextBlock Text="Pick an export to see what Reflection said"
+                                           FontSize="12.5"
+                                           Opacity="0.4"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           IsVisible="{Binding !HasSelectedJob}"/>
+                            </Panel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Nothing to browse yet -->
+        <Grid IsVisible="{Binding ShowEmptyState}" Background="Transparent">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="18">
+                <fluent:FluentIcon Icon="FolderOpen" FontSize="64" Opacity="0.18" HorizontalAlignment="Center"/>
+                <TextBlock Text="{Binding EmptyTitle}" FontSize="54" FontWeight="Bold" LetterSpacing="-1" HorizontalAlignment="Center" Foreground="#f5f5f5"/>
+                <TextBlock Text="{Binding EmptyMessage}" FontSize="16" Classes="Muted" HorizontalAlignment="Center"/>
+
+                <Button Click="OpenProfiles"
+                        CornerRadius="5"
+                        Classes="GlassWhite HoverLift"
+                        Padding="22 12"
+                        Margin="0 26 0 0"
+                        HorizontalAlignment="Center"
+                        IsVisible="{Binding HasNoProfile}">
+                    <TextBlock FontWeight="Bold" FontSize="16" Text="pick a profile"/>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Reading the profile's file list -->
+        <Grid IsVisible="{Binding IsIndexing}" Background="#99000000">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14">
+                <Ellipse Width="12" Height="12" Fill="#5a9dff" Classes="Breathe" HorizontalAlignment="Center"/>
+                <TextBlock Text="{Binding IndexingLabel}" FontSize="15" Classes="Muted" HorizontalAlignment="Center"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

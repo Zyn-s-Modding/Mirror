@@ -79,6 +79,10 @@ public partial class CloudWebAPI : ObservableObject
         {
             await next();
 
+            /* An editor connected through the bridge asks again every few seconds and posts its log as
+             * it goes, which would bury everything else said here */
+            if (IsBridgeChatter(context.Request.Path)) return;
+
             var path = context.Request.Path + context.Request.QueryString;
             var statusCode = context.Response.StatusCode;
 
@@ -122,6 +126,15 @@ public partial class CloudWebAPI : ObservableObject
             
             Log.Information("Mirror.Cloud stopped");
         }
+    }
+
+    private static bool IsBridgeChatter(PathString path)
+    {
+        var value = path.Value ?? string.Empty;
+
+        return value.EndsWith("/bridge/next", StringComparison.OrdinalIgnoreCase) ||
+               (value.Contains("/bridge/jobs/", StringComparison.OrdinalIgnoreCase) && value.EndsWith("/log", StringComparison.OrdinalIgnoreCase)) ||
+               value.Contains("/bridge/queries/", StringComparison.OrdinalIgnoreCase);
     }
 
     private void ResetStatus()

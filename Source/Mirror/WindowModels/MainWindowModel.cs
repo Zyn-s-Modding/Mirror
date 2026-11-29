@@ -14,6 +14,7 @@ using CommunityToolkit.Mvvm.Input;
 
 using FluentAvalonia.UI.Controls;
 using FluentIcons.Common;
+using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 using Mirror.Cloud.Controllers;
 using Mirror.Controls.Profiles;
@@ -23,6 +24,7 @@ using Mirror.Models.Profiles;
 using Mirror.Services;
 using Mirror.Services.Framework;
 using Mirror.Resources.Framework.Base;
+using Mirror.ViewModels;
 using Mirror.Views;
 using Mirror.Views.Profiles;
 
@@ -154,6 +156,49 @@ public partial class MainWindowModel : WindowModelBase
     public void OnNavigationItemSelected(Type pageType)
     {
         CurrentToolbarContent = pageType == typeof(ProfileSelectionView) ? new ProfileSelectionViewToolbar() : null;
+
+        currentPage = pageType;
+        UpdateDiscordActivity();
+    }
+
+    /* ~~~ Discord ~~~ */
+    private Type currentPage = typeof(HomeView);
+    private bool watchingActivity;
+
+    /* What Discord says is being done: an export on its way to Unreal over anything else, since it
+     * carries on whatever page is open, and otherwise the page and what is happening on it */
+    public void UpdateDiscordActivity()
+    {
+        if (!watchingActivity)
+        {
+            watchingActivity = true;
+
+            AppServices.Bridge.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(ReflectionBridgeService.WorkingJob)) Dispatcher.UIThread.Post(UpdateDiscordActivity);
+            };
+        }
+
+        Discord.UpdateState(DescribeActivity());
+    }
+
+    private string DescribeActivity()
+    {
+        if (AppServices.Bridge.WorkingJob is { } job)
+        {
+            return $"Exporting {job.Title} to Unreal";
+        }
+
+        if (currentPage == typeof(AssetBrowserView) && IsProfileInitialized)
+        {
+            return AppServices.Services.GetRequiredService<AssetBrowserViewModel>().IsSearching ? "Searching assets" : "Browsing assets";
+        }
+
+        if (currentPage == typeof(ProfileSelectionView)) return "Picking a profile";
+        if (currentPage == typeof(SettingsView)) return "Changing settings";
+        if (currentPage == typeof(PluginView)) return "Setting up Reflection";
+
+        return Status == AppStatus.Active ? "Active" : "Idle";
     }
 
     public void RequestEditProfile()
@@ -176,7 +221,7 @@ public partial class MainWindowModel : WindowModelBase
         {
             case AppStatus.Idle:
             {
-                Discord.UpdateState("Idle");
+                UpdateDiscordActivity();
                 Discord.UpdateDetails("");
                 
                 if (previousStatus == AppStatus.Active)
@@ -194,7 +239,7 @@ public partial class MainWindowModel : WindowModelBase
             case AppStatus.Active:
             {
                 UpdateDiscordDetailStatus();
-                Discord.UpdateState("Active");
+                UpdateDiscordActivity();
                 
                 StartTitleBarBeatEffect();
             }
@@ -444,6 +489,9 @@ public partial class MainWindowModel : WindowModelBase
             App.SetAppProgressState(AppProgressState.NoProgress);
             UpdateDiscordDetailStatus();
             OnPropertyChanged(nameof(IsProfileInitialized));
+
+            /* Browsing only means something once the files are there to browse */
+            UpdateDiscordActivity();
         });
     }
 

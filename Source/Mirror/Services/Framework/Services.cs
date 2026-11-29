@@ -31,6 +31,7 @@ public static class AppServices
     public static CloudService Cloud => Services.GetRequiredService<CloudService>();
     public static NavigationService Navigation => Services.GetRequiredService<NavigationService>();
     public static DiscordService Discord => Services.GetRequiredService<DiscordService>();
+    public static ReflectionBridgeService Bridge => Services.GetRequiredService<ReflectionBridgeService>();
     
     /* Models ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ */
     public static MainWindowModel MainWM => Services.GetRequiredService<MainWindowModel>();
