@@ -161,6 +161,64 @@ public sealed partial class MaterialGraphEmitter
             Warnings.Add($"{_unreferenced.Count} parameter(s) the compiled shader never reads (behind static switches that are off by default, or unused) were added unconnected: {string.Join(", ", _unreferenced.Select(e => (string) e.Properties["ParameterName"]!))}");
     }
 
+    /* What a surviving expression knew about itself that the shaders never saw */
+    private static readonly string[] CookedIdentity = ["ExpressionGUID", "Group", "SortPriority", "SliderMin", "SliderMax", "Desc"];
+
+    /* Filled in only where the rebuilt node has nothing of its own */
+    private static readonly string[] CookedFallback = ["Texture", "SamplerType", "DefaultValue"];
+
+    /* A 4.x cook keeps the odd expression the runtime still wanted, parameters mostly, in the
+     * material's otherwise nulled expression list. The rebuilt graph makes its own node for each of
+     * them and the importer drops the cooked ones, so the rebuilt node takes over what they carried:
+     * the GUID an instance's overrides are matched by, the group, the slider range. */
+    private void CarryCookedParameters()
+    {
+        if (BaseMaterial(_material) is not { } material) return;
+
+        FPackageIndex[] list;
+        try
+        {
+            if (!material.TryGetValue(out list, "Expressions")) return;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        var byName = new Dictionary<string, Expression>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in _expressions)
+            if (e.Properties["ParameterName"] is JValue { Type: JTokenType.String } name)
+                byName.TryAdd((string) name!, e);
+        if (byName.Count == 0) return;
+
+        foreach (var index in list)
+        {
+            if (index == null || index.IsNull) continue;
+
+            JObject? cooked;
+            try
+            {
+                if (!index.TryLoad(out UObject expression)) continue;
+                cooked = JToken.FromObject(expression)["Properties"] as JObject;
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (cooked?["ParameterName"] is not JValue { Type: JTokenType.String } parameter) continue;
+            if (!byName.Remove((string) parameter!, out var rebuilt)) continue;
+
+            foreach (var field in CookedIdentity)
+                if (cooked[field] is { } value)
+                    rebuilt.Properties[field] = value.DeepClone();
+
+            foreach (var field in CookedFallback)
+                if (cooked[field] is { } value && rebuilt.Properties[field] == null)
+                    rebuilt.Properties[field] = value.DeepClone();
+        }
+    }
+
     private void PlaceUnreferencedParameters()
     {
         if (_unreferenced.Count == 0) return;

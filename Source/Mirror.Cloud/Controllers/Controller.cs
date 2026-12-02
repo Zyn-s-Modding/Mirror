@@ -285,7 +285,7 @@ public partial class CloudApiController : ControllerBase
 
     /* Normal Export */
     [HttpGet("export")]
-    public ActionResult GetExport(bool raw, string? path, string? export_name, string? export_type, bool? metadata, bool? save)
+    public ActionResult GetExport(bool raw, string? path, string? export_name, string? export_type, bool? metadata, bool? save, string? audio_format = null)
     {
         if (!IsBaseProfileReady || path is null) return NotInitializedResponse;
 
@@ -424,6 +424,19 @@ public partial class CloudApiController : ControllerBase
                         {
                             finalPath = wavPath;
                             extension = "wav";
+                        }
+
+                        /* A client that only reads wav (UE4's sound factory) asks for it */
+                        if (string.Equals(audio_format, "wav", StringComparison.OrdinalIgnoreCase) && extension != "wav")
+                        {
+                            var converted = extension == "ogg"
+                                ? AudioUtilities.TryVorbisToWav(finalPath, out var vorbisWav) ? vorbisWav : null
+                                : AudioUtilities.TryConvertToWav(finalPath, out var decodedWav) ? decodedWav : null;
+                            if (converted != null)
+                            {
+                                finalPath = converted;
+                                extension = "wav";
+                            }
                         }
 
                         Log.Information($"[Mirror.Cloud]: Saved {audioFormat} audio as {finalPath}");

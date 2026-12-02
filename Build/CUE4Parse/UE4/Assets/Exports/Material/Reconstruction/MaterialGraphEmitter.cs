@@ -22,7 +22,13 @@ public sealed partial class MaterialGraphEmitter
         public int Components = 1;
         public Value? Source;
         public int Component = -1;
+        /* Set on a value standing for the RGB of a wider output it is wired from as it is: a 4.20
+         * vector's RGBA where only RGB is read. A material pin and arithmetic with a scalar take the
+         * wider value and drop the rest, as the editor does; anywhere else gets this, the mask. */
+        public Func<Value>? Exact;
     }
+
+    private static Value Strict(Value v) => v.Exact != null ? v.Exact() : v;
 
     private sealed class Expression
     {
@@ -61,10 +67,10 @@ public sealed partial class MaterialGraphEmitter
         _material = material;
         _provider = provider;
         _f = pins.Factory;
-        _buffer = new MaterialPreshaderDecoder(pins.ExpressionSet).BuildBufferMap();
+        _buffer = pins.BufferMap ?? new MaterialPreshaderDecoder(pins.ExpressionSet).BuildBufferMap();
         _materialName = material.Name;
         _materialPath = material.GetPathName().Split('.')[0];
-        _referencedTextures = ReadReferencedTextures(material);
+        _referencedTextures = pins.ReferencedTextures ?? ReadReferencedTextures(material);
     }
 
     private static FPackageIndex[] ReadReferencedTextures(UMaterialInterface material)
@@ -94,19 +100,21 @@ public sealed partial class MaterialGraphEmitter
     {
         var properties = new JObject();
         var roots = new List<string>();
+        var isDecal = BaseMaterial(_material) is { } domainMaterial && domainMaterial.GetOrDefault<FName>("MaterialDomain").Text.Contains("Decal");
 
         void Pin(string pin, string name, int lanes)
         {
             if (!_pins.Pins.TryGetValue(pin, out var values) || values.Length == 0) return;
             var cleaned = values.Take(lanes).Select(Clean).ToArray();
             if (name == "Normal" && Normalized(cleaned) is { } inner) cleaned = inner;
-            if (IsDefaultPin(name, cleaned)) return;
+            /* A decal writes only what is wired, so a constant there is never the same as nothing */
+            if (IsDefaultPin(name, cleaned) && !(isDecal && name is "BaseColor" or "Roughness")) return;
             var value = cleaned.Length == 1 ? Scalar(cleaned[0]) : Lanes(cleaned);
             properties[name] = InputJson(value);
             roots.Add(value.Node);
         }
 
-        var pinLanes = new (string Pin, int Lanes)[] { ("BaseColor", 3), ("Metallic", 1), ("Specular", 1), ("Roughness", 1), ("EmissiveColor", 3), ("Opacity", 1), ("Normal", 3), ("AmbientOcclusion", 1), ("DualBlendTransmittance", 3) };
+        var pinLanes = new (string Pin, int Lanes)[] { ("BaseColor", 3), ("Metallic", 1), ("Specular", 1), ("Roughness", 1), ("EmissiveColor", 3), ("Opacity", 1), ("Normal", 3), ("AmbientOcclusion", 1), ("WorldPositionOffset", 3), ("SubsurfaceColor", 3), ("ClearCoat", 1), ("ClearCoatRoughness", 1), ("DualBlendTransmittance", 3), ("Refraction", 1) };
         var matchRoots = pinLanes.Where(p => _pins.Pins.ContainsKey(p.Pin)).SelectMany(p => _pins.Pins[p.Pin].Take(p.Lanes).Select(Clean)).ToList();
         if (_pins.OpacityMaskCondition is { } condition && OpacityMaskFrom(Clean(condition)) is { } maskRoot) matchRoots.Add(maskRoot);
         FindFunctionCalls(matchRoots);
@@ -121,6 +129,11 @@ public sealed partial class MaterialGraphEmitter
         Pin("Opacity", "Opacity", 1);
         Pin("Normal", "Normal", 3);
         Pin("AmbientOcclusion", "AmbientOcclusion", 1);
+        Pin("WorldPositionOffset", "WorldPositionOffset", 3);
+        Pin("SubsurfaceColor", "SubsurfaceColor", 3);
+        Pin("ClearCoat", "ClearCoat", 1);
+        Pin("ClearCoatRoughness", "ClearCoatRoughness", 1);
+        Pin("Refraction", "Refraction", 1);
 
         if (_pins.OpacityMaskCondition is { } discard && OpacityMaskFrom(Clean(discard)) is { } mask)
         {
@@ -169,10 +182,13 @@ public sealed partial class MaterialGraphEmitter
             }
         }
 
+        SplitSharedSamples(properties);
         Prune(roots, properties);
         AddUnreferencedParameters();
+        AddCookedParameters();
         Layout(roots);
         PlaceUnreferencedParameters();
+        CarryCookedParameters();
 
         properties["ExpressionCollection"] = new JObject
         {
@@ -215,11 +231,18 @@ public sealed partial class MaterialGraphEmitter
         var v = lanes.Select(l => l.Float).ToArray();
         return name switch
         {
+            /* Black is what an unconnected Base Color already is, so a constant black is the
+             * compiler's stand-in for a pin nobody wired */
+            "BaseColor" => v.All(x => x == 0f),
+            "SubsurfaceColor" => v.All(x => x == 1f),
             "Metallic" => v[0] == 0f,
-            "Specular" => MathF.Abs(v[0] - 0.5f) < 1e-6f,
+            /* An unwired pin and a wired 0.5 compile the same, so the 0.5 is left as the default
+             * it most often is (hair_m's graph leaves Roughness empty) */
+            "Specular" or "Roughness" => MathF.Abs(v[0] - 0.5f) < 1e-6f,
             "AmbientOcclusion" => v[0] == 1f,
-            "EmissiveColor" => v.All(x => x == 0f),
+            "EmissiveColor" or "WorldPositionOffset" => v.All(x => x == 0f),
             "Normal" => v.Length == 3 && v[0] == 0f && v[1] == 0f && v[2] == 1f,
+            "Refraction" => v[0] == 1f,
             _ => false
         };
     }
@@ -249,7 +272,7 @@ public sealed partial class MaterialGraphEmitter
     private float? _clipValue;
     public float? OpacityMaskClipValue => _clipValue;
 
-    private const string EngineCategory = "eng";
+    internal const string EngineCategory = "eng";
     private readonly Dictionary<int, Sx> _positionMemo = new();
 
     private Sx Clean(Sx x)
@@ -263,6 +286,9 @@ public sealed partial class MaterialGraphEmitter
                 if (view.StartsWith("View.ViewTilePosition.")) return _f.Float(0);
                 if (view.StartsWith("View.RelativePreViewTranslationTO.")) return _f.Leaf(EngineCategory, "xyz".IndexOf(view[^1]), 0, 0, "PreViewTranslation");
                 if (view.StartsWith("View.RelativeWorldCameraOriginTO.")) return _f.Leaf(EngineCategory, "xyz".IndexOf(view[^1]), 0, 0, "CameraPosition");
+                /* The same two by the names UE 4.20 gives them, before large world coordinates */
+                if (view.StartsWith("View.PreViewTranslation.")) return _f.Leaf(EngineCategory, "xyz".IndexOf(view[^1]), 0, 0, "PreViewTranslation");
+                if (view.StartsWith("View.WorldCameraOrigin.")) return _f.Leaf(EngineCategory, "xyz".IndexOf(view[^1]), 0, 0, "CameraPosition");
             }
             if (n.IsLeaf("in") && n.Label is { Length: 11 } input && input.StartsWith("TEXCOORD9.") && "xyz".IndexOf(input[^1]) is var c and >= 0)
                 return _f.Leaf(EngineCategory, c, 1, 0, "TranslatedWorldPosition");
@@ -346,11 +372,52 @@ public sealed partial class MaterialGraphEmitter
     private JObject InputJson(Value v)
     {
         var e = _byName[v.Node];
-        return new JObject
+        var json = new JObject
         {
             ["Expression"] = Reference(e),
             ["OutputIndex"] = v.Output
         };
+
+        /* The channels an output stands for, said on the input the way the editor says it when a pin
+         * is wired. A texture sample, colour or vector parameter compiles to its whole RGBA whichever
+         * output is asked for, and only the input's mask narrows it: left off, the R of a sample is the
+         * whole sample and its RGB is four wide, which then meets anything three wide as an error */
+        if (OutputMask(e.Type["MaterialExpression".Length..], v.Output, _pins.IsLegacy) is { } mask)
+        {
+            json["Mask"] = 1;
+            json["MaskR"] = mask[0] ? 1 : 0;
+            json["MaskG"] = mask[1] ? 1 : 0;
+            json["MaskB"] = mask[2] ? 1 : 0;
+            json["MaskA"] = mask[3] ? 1 : 0;
+        }
+        return json;
+    }
+
+    /* Output 0 of a vector parameter is RGB in UE5 and the one RGBA output in 4.20, so that one is only
+     * said where the engine is known */
+    internal static bool[]? OutputMask(string type, int output, bool legacy)
+    {
+        bool[]? Channel(int i) => i is >= 0 and < 4 ? [i == 0, i == 1, i == 2, i == 3] : null;
+
+        if (type.Contains("TextureSample") || type == "ParticleSubUV")
+            return output switch { 0 => [true, true, true, false], 5 => [true, true, true, true], _ => Channel(output - 1) };
+
+        /* Output 0 of these is taken here as everything they hold, RGBA in 4.20 where it is the one output */
+        if (type is "VertexColor" or "ParticleColor")
+            return output is >= 1 and <= 4 ? Channel(output - 1) : null;
+
+        if (type is "VectorParameter" or "DoubleVectorParameter")
+            return output switch
+            {
+                0 => legacy ? null : [true, true, true, false],
+                5 => [true, true, true, true],
+                _ => Channel(output - 1)
+            };
+
+        if (type == "DynamicParameter")
+            return Channel(output);
+
+        return null;
     }
 
     private static readonly Dictionary<(string Type, string Pin), string> InlineConstants = new()
@@ -369,6 +436,7 @@ public sealed partial class MaterialGraphEmitter
 
     private void Connect(Expression e, string property, Value v)
     {
+        v = Strict(v);
         if (v.Output == 0 && _byName[v.Node] is { Type: "MaterialExpressionConstant" } constant
             && InlineConstants.TryGetValue((e.Type["MaterialExpression".Length..], property), out var inline))
         {
@@ -437,8 +505,26 @@ public sealed partial class MaterialGraphEmitter
 
     private Value MaskRange(Value v, int count)
     {
-        if (v.Components == count) return v;
+        if (v.Components == count) return Strict(v);
         if (count == 1) return Mask(v, 0);
+
+        /* A vector parameter's RGB is an output of its own in UE5 (RGBA is 5), and in 4.20 the
+         * single RGBA output is wired as it is wherever the rest is dropped anyway */
+        if (count == 3 && v.Components == 4 && v.Exact == null && _byName.TryGetValue(v.Node, out var source) && source.Type == "MaterialExpressionVectorParameter")
+        {
+            if (v.Output == 5) return new Value { Node = v.Node, Output = 0, Components = 3 };
+            if (v.Output == 0 && _pins.IsLegacy)
+            {
+                var whole = v;
+                return new Value { Node = v.Node, Output = 0, Components = 3, Exact = () => MaskNode(whole, 3) };
+            }
+        }
+
+        return MaskNode(v, count);
+    }
+
+    private Value MaskNode(Value v, int count)
+    {
         return Keyed($"mr:{v.Node}:{v.Output}:{count}", () =>
         {
             var e = Create("ComponentMask");
@@ -469,13 +555,32 @@ public sealed partial class MaterialGraphEmitter
         return acc;
     }
 
-    private Value Binary(string type, Value a, Value b, string pa = "A", string pb = "B") => Keyed($"{type}:{a.Node}:{a.Output}:{b.Node}:{b.Output}", () =>
+    private Value Binary(string type, Value a, Value b, string pa = "A", string pb = "B")
     {
-        var e = Create(type);
-        Connect(e, pa, a);
-        Connect(e, pb, b);
-        return Out(e, 0, Math.Max(a.Components, b.Components));
-    });
+        /* A wider output only goes in as it is against a scalar, which leaves the width alone */
+        if (a.Exact != null && b.Components != 1) a = Strict(a);
+        if (b.Exact != null && a.Components != 1) b = Strict(b);
+        var loose = a.Exact != null || b.Exact != null;
+
+        return Keyed($"{type}:{a.Node}:{a.Output}:{b.Node}:{b.Output}{(loose ? ":loose" : "")}", () =>
+        {
+            var e = Create(type);
+            if (!loose)
+            {
+                Connect(e, pa, a);
+                Connect(e, pb, b);
+                return Out(e, 0, Math.Max(a.Components, b.Components));
+            }
+
+            foreach (var (property, operand) in new[] { (pa, a), (pb, b) })
+            {
+                e.Properties[property] = InputJson(operand);
+                e.Inputs.Add(operand.Node);
+            }
+            var whole = Out(e, 0, 4);
+            return new Value { Node = e.Name, Output = 0, Components = 3, Exact = () => MaskRange(whole, 3) };
+        });
+    }
 
     private Value Unary(string type, Value a, string property = "Input", Action<JObject>? configure = null) => Keyed($"{type}:{a.Node}:{a.Output}", () =>
     {
@@ -503,6 +608,7 @@ public sealed partial class MaterialGraphEmitter
             var array = new JArray();
             for (var i = 0; i < inputs.Length; i++)
             {
+                inputs[i] = Strict(inputs[i]);
                 array.Add(new JObject { ["InputName"] = ((char) ('A' + i)).ToString(), ["Input"] = InputJson(inputs[i]) });
                 e.Inputs.Add(inputs[i].Node);
             }
@@ -564,7 +670,7 @@ public sealed partial class MaterialGraphEmitter
             case "sqrt": return Unary("SquareRoot", S(0));
             case "rsq": return Binary("Divide", Constant(1), Unary("SquareRoot", S(0)));
             case "rcp": return Binary("Divide", Constant(1), S(0));
-            case "exp": return Unary("Exponential2", S(0));
+            case "exp": return Exp2(S(0));
             case "log": return Unary("Logarithm2", S(0), "X");
             case "deriv_x" or "deriv_rtx" or "deriv_rtx_coarse" or "deriv_rtx_fine": return Unary("DDX", S(0), "Value");
             case "deriv_y" or "deriv_rty" or "deriv_rty_coarse" or "deriv_rty_fine": return Unary("DDY", S(0), "Value");
@@ -756,9 +862,10 @@ public sealed partial class MaterialGraphEmitter
                 });
                 return Mask(node, c);
             }
+            case "ViewportUV":
+                return Mask(Keyed("screenpos", () => Out(Create("ScreenPosition"), 0, 2)), c);
             case "CameraPosition":
-                return Mask(Keyed("campos", () => Out(Create("CameraPositionWS"), 0, 3)), c);
-            case "PreViewTranslation":
+                return Mask(Keyed("campos", () => Out(Create("CameraPositionWS"), 0, 3)), c);            case "PreViewTranslation":
                 return Binary("Multiply", Mask(Keyed("campos", () => Out(Create("CameraPositionWS"), 0, 3)), c), Constant(-1));
         }
         return EngineCustom(x.Label ?? "", x);
@@ -841,7 +948,36 @@ public sealed partial class MaterialGraphEmitter
         return new Value { Node = node.Node, Output = c, Source = node, Component = c };
     }
 
-    private Value SubUV(int output, int c) => Mask(Particle("ParticleSubUVProperties", output, output < 2 ? 2 : 1), output < 2 ? c % 2 : 0);
+    /* 4.20 has no Exponential2 node: 2^x is a Power with a constant base there */
+    private Value Exp2(Value x) => _pins.IsLegacy ? Pow(2, x) : Unary("Exponential2", x);
+
+    /* Power takes its width from Base, so the constant base is as wide as the exponent */
+    private Value Pow(float b, Value x)
+    {
+        x = Strict(x);
+        return Binary("Power", ConstantVector(Enumerable.Repeat(b, Math.Max(1, x.Components)).ToArray()), x, "Base", "Exponent");
+    }
+
+    private Value SubUV(int output, int c)
+    {
+        if (!_pins.IsLegacy)
+            return Mask(Particle("ParticleSubUVProperties", output, output < 2 ? 2 : 1), output < 2 ? c % 2 : 0);
+
+        /* Before ParticleSubUVProperties the coordinates were only reachable through the material's
+         * particle parameters, which a shader declares only once a ParticleSubUV node is compiled
+         * (USE_PARTICLE_SUBUVS). A Custom node reads them and takes that node as an input it never
+         * uses, which is enough to make the translator declare them. */
+        var enabler = Keyed("particle:SubUVEnabler", () =>
+        {
+            var e = Create("ParticleSubUV");
+            e.Properties["Texture"] = new JObject { ["ObjectName"] = "Texture2D'DefaultTexture'", ["ObjectPath"] = "/Engine/EngineResources/DefaultTexture.0" };
+            return Out(e, 0, 4);
+        });
+        var read = output < 2
+            ? Custom($"return Parameters.Particle.SubUVCoords[{output}];", $"SubUV coordinates {output}", 2, enabler)
+            : Custom("return Parameters.Particle.SubUVLerp;", "SubUV blend", 1, enabler);
+        return output < 2 ? Mask(read, c % 2) : read;
+    }
 
     /* What a sprite vertex factory's interpolants carry (NiagaraSpriteVertexFactory.ush,
      * ParticleSpriteVertexFactory.ush, ParticleGPUSpriteVertexFactory.ush). The base pass's own
@@ -911,6 +1047,8 @@ public sealed partial class MaterialGraphEmitter
             e.Properties["bIgnorePause"] = true;
             return Out(e);
         });
+        if (label is "View.ViewSizeAndInvSize.x" or "View.ViewSizeAndInvSize.y")
+            return Mask(Keyed("viewsize", () => Out(Create("ViewSize"), 0, 2)), label[^1] - 'x');
         var atmosphere = System.Text.RegularExpressions.Regex.Match(label, @"^View\.AtmosphereLightDirection\[(\d)\]\.([xyz])$");
         if (atmosphere.Success)
         {
@@ -1027,7 +1165,8 @@ public sealed partial class MaterialGraphEmitter
                         ["R"] = d.Length > 0 ? d[0] : 0f, ["G"] = d.Length > 1 ? d[1] : 0f,
                         ["B"] = d.Length > 2 ? d[2] : 0f, ["A"] = d.Length > 3 ? d[3] : 0f
                     };
-                    return new Value { Node = vector.Name, Output = 5, Components = 4 };
+                    /* RGBA: output 5 in UE5, and 4.20's output 0, which is the whole vector there */
+                    return new Value { Node = vector.Name, Output = _pins.IsLegacy ? 0 : 5, Components = 4 };
                 });
             case PreshaderSwizzle swizzle:
             {
@@ -1100,9 +1239,9 @@ public sealed partial class MaterialGraphEmitter
             case EPreshaderOpcode.Fractional: return Unary("Frac", A(0));
             case EPreshaderOpcode.Log2: return Unary("Logarithm2", A(0), "X");
             case EPreshaderOpcode.Log10: return Unary("Logarithm10", A(0), "X");
-            case EPreshaderOpcode.Log: return Unary("Logarithm", A(0));
-            case EPreshaderOpcode.Exp: return Unary("Exponential", A(0));
-            case EPreshaderOpcode.Exp2: return Unary("Exponential2", A(0));
+            case EPreshaderOpcode.Log: return _pins.IsLegacy ? Binary("Multiply", Unary("Logarithm2", A(0), "X"), Constant(0.6931472f)) : Unary("Logarithm", A(0));
+            case EPreshaderOpcode.Exp: return _pins.IsLegacy ? Pow(2.7182818f, A(0)) : Unary("Exponential", A(0));
+            case EPreshaderOpcode.Exp2: return Exp2(A(0));
             case EPreshaderOpcode.Neg: return Binary("Multiply", A(0), Constant(-1));
             case EPreshaderOpcode.AppendVector: return Append(A(0), A(1));
         }
@@ -1463,6 +1602,20 @@ public sealed partial class MaterialGraphEmitter
         if (op == "ld" && label is "View.WaterData" or "View.WaterIndirection" && x.Args.Length > 0)
             return Custom($"return {label}.Load(asint(A)).{channel};", label, 1, [Scalar(x.Args[0])]);
 
+        /* A post-process pass's scene colour input: Scene Texture: PostProcessInput0, its Color output */
+        if (label == MaterialLegacy.PostProcessInput0 && op == "sample" && x.Args.Length >= 2)
+        {
+            var coordinates = x.Args.Take(2).ToArray();
+            var node = Keyed($"scenetex:14:{string.Join(",", coordinates.Select(a => a.Id))}", () =>
+            {
+                var e = Create("SceneTexture");
+                e.Properties["SceneTextureId"] = "ESceneTextureId::PPI_PostProcessInput0";
+                if (!IsDefaultUv(coordinates)) Connect(e, "Coordinates", Lanes(coordinates));
+                return Out(e, 0, 4);
+            });
+            return Mask(node, x.C & 3);
+        }
+
         var samplerLabel = _pins.Binder.SamplerLabel(x.B);
         var args = x.Args.Select(Scalar).ToArray();
         string code = op switch
@@ -1583,7 +1736,7 @@ public sealed partial class MaterialGraphEmitter
                     case "sqrt": return Unary("SquareRoot", first);
                     case "rsq": return Binary("Divide", Constant(1), Unary("SquareRoot", first));
                     case "rcp": return Binary("Divide", Constant(1), first);
-                    case "exp": return Unary("Exponential2", first);
+                    case "exp": return Exp2(first);
                     case "log": return Unary("Logarithm2", first, "X");
                     case "sin": return Unary("Sine", first, "Input", p => p["Period"] = 6.2831853f);
                     case "cos": return Unary("Cosine", first, "Input", p => p["Period"] = 6.2831853f);
@@ -1598,7 +1751,52 @@ public sealed partial class MaterialGraphEmitter
             return SelectValue(lanes[0].Args[0], () => t, () => e, n);
         }
 
-        return Append(lanes.Select(Scalar).ToArray());
+        return AppendGrouped(lanes.Select(Scalar).ToArray());
+    }
+
+    /* Lanes picked one at a time out of the same vector, in channel order, are one mask of all of
+     * them: (P.x, P.y, t) is Append(Mask RG, t) in the graph it came from, not Append(Append(Mask R,
+     * Mask G), t). A mask always hands its channels back in RGBA order, so only rising runs qualify. */
+    private Value AppendGrouped(Value[] parts)
+    {
+        static bool SameSource(Value a, Value b) => a.Source != null && b.Source != null && a.Source.Node == b.Source.Node && a.Source.Output == b.Source.Output;
+
+        var groups = new List<Value>();
+        for (var i = 0; i < parts.Length;)
+        {
+            var part = parts[i];
+            if (part.Source != null && part.Component >= 0)
+            {
+                var channels = new List<int> { part.Component };
+                var j = i + 1;
+                while (j < parts.Length && SameSource(parts[j], part) && parts[j].Component > channels[^1])
+                    channels.Add(parts[j++].Component);
+                if (channels.Count > 1)
+                {
+                    groups.Add(MaskChannels(part.Source, channels));
+                    i = j;
+                    continue;
+                }
+            }
+            groups.Add(part);
+            i++;
+        }
+        return groups.Count == 1 ? groups[0] : Append(groups.ToArray());
+    }
+
+    private Value MaskChannels(Value v, IReadOnlyList<int> channels)
+    {
+        if (channels.Select((c, i) => c == i).All(b => b)) return MaskRange(v, channels.Count);
+        return Keyed($"mc:{v.Node}:{v.Output}:{string.Join(",", channels)}", () =>
+        {
+            var e = Create("ComponentMask");
+            Connect(e, "Input", v);
+            e.Properties["R"] = channels.Contains(0);
+            e.Properties["G"] = channels.Contains(1);
+            e.Properties["B"] = channels.Contains(2);
+            e.Properties["A"] = channels.Contains(3);
+            return Out(e, 0, channels.Count);
+        });
     }
 
     private string Signature(Sx x) => x.Kind switch
@@ -1658,15 +1856,57 @@ public sealed partial class MaterialGraphEmitter
             foreach (var input in _byName[name].Inputs.Distinct()) queue.Enqueue((input, d + 1));
         }
 
-        var rows = new Dictionary<int, int>();
+        /* Columns right to left, each as wide as its widest node plus a gap, so a column of
+         * Multiplies sits as close to the next as it would in a hand-made graph */
+        var columns = _expressions.GroupBy(e => depth.TryGetValue(e.Name, out var v) ? v : 1).OrderBy(g => g.Key).ToList();
+        var consumers = new Dictionary<string, List<Expression>>();
         foreach (var e in _expressions)
+            foreach (var input in e.Inputs.Distinct())
+                (consumers.TryGetValue(input, out var list) ? list : consumers[input] = []).Add(e);
+
+        var x = 0;
+        foreach (var column in columns)
         {
-            var d = depth.TryGetValue(e.Name, out var v) ? v : 1;
-            var row = rows.TryGetValue(d, out var r) ? r : 0;
-            var height = e.Type.Contains("TextureSample") || e.Type.EndsWith("Custom") ? 260 : e.Type.EndsWith("Parameter") ? 120 : 90;
-            e.Properties["MaterialExpressionEditorX"] = -320 * d;
-            e.Properties["MaterialExpressionEditorY"] = row;
-            rows[d] = row + height;
+            x -= NodeWidth(column) + 80;
+
+            /* Each node wants to sit level with what it feeds; then they are pushed apart, in that
+             * order, until none overlap. The first column has nothing placed to the right of it and
+             * keeps the order its pins have on the material. */
+            var wanted = column.Select((e, i) => (Node: e, Y: consumers.TryGetValue(e.Name, out var users) && users.Any(u => u.Properties["MaterialExpressionEditorY"] != null)
+                    ? (int) users.Where(u => u.Properties["MaterialExpressionEditorY"] != null).Average(u => (int) u.Properties["MaterialExpressionEditorY"]!)
+                    : i * 100))
+                .OrderBy(w => w.Y).ToList();
+
+            var bottom = int.MinValue;
+            foreach (var (node, y) in wanted)
+            {
+                var top = bottom == int.MinValue ? y : Math.Max(y, bottom + 24);
+                node.Properties["MaterialExpressionEditorX"] = x;
+                node.Properties["MaterialExpressionEditorY"] = top;
+                bottom = top + NodeHeight(node);
+            }
         }
     }
+
+    /* Roughly what the 4.x and 5.x material editors draw: a title sized to its text, a row per
+     * input, and a preview square on the kinds that show one unasked */
+    private static readonly HashSet<string> Previewed =
+        ["Noise", "VertexNormalWS", "PixelNormalWS", "Constant3Vector", "Constant4Vector", "VectorParameter"];
+
+    private static int NodeHeight(Expression e)
+    {
+        if (e.Type.Contains("TextureSample") || e.Type.Contains("TextureObject")) return 240;
+        if (Previewed.Contains(e.Type)) return 140;
+        if (e.Type.EndsWith("Parameter") || e.Type.StartsWith("Constant")) return 50;
+        return 40 + 22 * Math.Max(1, e.Inputs.Distinct().Count());
+    }
+
+    private static int NodeWidth(IEnumerable<Expression> column) => column.Max(e =>
+    {
+        if (e.Type.Contains("TextureSample") || e.Type.Contains("TextureObject")) return 200;
+        if (e.Type.EndsWith("Custom")) return 220;
+        if (Previewed.Contains(e.Type)) return 140;
+        var title = e.Properties["ParameterName"] is JValue { Type: JTokenType.String } name ? (string) name! : e.Type;
+        return Math.Max(90, 7 * title.Length + 30);
+    });
 }

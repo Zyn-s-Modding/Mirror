@@ -11,6 +11,10 @@ namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
  * read wrapped in some forty scalar ops, summed with per-level weights and remapped to the output
  * range. The levels unroll, so a six-level noise leaves several hundred nodes behind.
  *
+ * "Simplex - Texture Based" is the same loop around SimplexNoise3D_TEX instead: the position skewed onto
+ * the simplex grid, its four corners' gradients read from View.PerlinNoiseGradientTexture and their
+ * falloffs summed. Its levels are found by the skew and checked the same way.
+ *
  * Nothing here is matched by shape. Every level is checked against the engine formula numerically,
  * the node standing for the expression's output is the topmost one that is exactly an affine
  * function of the level values, and the expression's settings are solved from the weights of that
@@ -18,17 +22,25 @@ namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
 public sealed partial class MaterialGraphEmitter
 {
     private const string PerlinNoiseTexture = "View.PerlinNoise3DTexture";
+    private const string GradientNoiseTexture = "View.PerlinNoiseGradientTexture";
     private const int NoiseExtent = 16;
+    private const int GradientExtent = 128;
 
     private sealed class NoiseLevel
     {
+        /* Every texture read the level makes, for the mask that ties nodes to levels */
         public required Sx[] Samples;
         public required Sx[] Position;
+        public bool Simplex;
+
+        /* A simplex level's four corner reads, each its gradient's x, y and z channels */
+        public Sx[][] Corners = [];
     }
 
     private sealed class NoiseExpression
     {
         public required Sx[] Position;
+        public bool Simplex;
         public float Scale;
         public int Levels;
         public bool Turbulence;
@@ -78,6 +90,7 @@ public sealed partial class MaterialGraphEmitter
             }
             if (found) levels.Add(new NoiseLevel { Samples = samples!, Position = position });
         }
+        levels.AddRange(SimplexLevels(nodes));
         if (levels.Count == 0 || levels.Count > 64) return;
 
         var draws = 2 * levels.Count + 10;
@@ -96,6 +109,12 @@ public sealed partial class MaterialGraphEmitter
             for (var d = 0; d < draws && valid[i]; d++)
             {
                 var memo = values[d];
+                if (levels[i].Simplex)
+                {
+                    if (SimplexValue(levels[i], memo, d) is { } value) levelValues[d][i] = value;
+                    else valid[i] = false;
+                    continue;
+                }
                 var xyz = levels[i].Position.Select(p => Wrap(Evaluate(p, d, memo))).ToArray();
                 for (var k = 0; k < 3; k++)
                 {
@@ -115,7 +134,7 @@ public sealed partial class MaterialGraphEmitter
         {
             if (masks.TryGetValue(n.Id, out var m)) return m;
             m = 0;
-            if (IsPerlinSample(n))
+            if (IsNoiseSample(n))
             {
                 var index = levels.FindIndex(l => l.Samples.Contains(n));
                 if (index >= 0) m = 1UL << index;
@@ -215,6 +234,8 @@ public sealed partial class MaterialGraphEmitter
         NoiseExpression? Describe(int[] used, double[] weights, double offset, bool turbulence)
         {
             var count = used.Length;
+            /* One expression's levels are all of one function */
+            if (used.Any(i => levels[i].Simplex != levels[used[0]].Simplex)) return null;
             var order = new int[count];
             var levelScale = 2.0;
             if (count == 1)
@@ -306,6 +327,7 @@ public sealed partial class MaterialGraphEmitter
             return new NoiseExpression
             {
                 Position = position,
+                Simplex = levels[used[0]].Simplex,
                 Scale = Tidy(positionScale),
                 Levels = count,
                 Turbulence = turbulence,
@@ -345,6 +367,98 @@ public sealed partial class MaterialGraphEmitter
     }
 
     private static bool IsPerlinSample(Sx n) => n.Kind == SxKind.Sample && n.Label == PerlinNoiseTexture;
+    private static bool IsNoiseSample(Sx n) => n.Kind == SxKind.Sample && n.Label is PerlinNoiseTexture or GradientNoiseTexture;
+
+    /* Simplex levels, one per skew: SkewSimplex adds dot(EvalPos, 1/3) to each lane, and every corner the
+     * level reads is addressed from it. A corner is the x, y and z reads of one texel. */
+    private static List<NoiseLevel> SimplexLevels(List<Sx> nodes)
+    {
+        var corners = new List<Sx[]>();
+        foreach (var group in nodes.Where(n => n.Kind == SxKind.Sample && n.Label == GradientNoiseTexture).GroupBy(n => string.Join(",", n.Args.Select(a => a.Id))))
+        {
+            var channels = new Sx?[3];
+            foreach (var s in group)
+                if ((s.C & 3) < 3) channels[s.C & 3] = s;
+            if (channels.All(c => c != null) && channels[0]!.Args.Length >= 2) corners.Add(channels!);
+        }
+
+        var levels = new List<NoiseLevel>();
+        var skewed = corners.Select(c => (Corner: c, Skew: SimplexSkew(c[0].Args[0]))).Where(c => c.Skew != null);
+        foreach (var level in skewed.GroupBy(c => c.Skew!.Id))
+        {
+            var reads = level.Select(c => c.Corner).ToArray();
+            if (reads.Length != 4) continue;
+            var skew = level.First().Skew!;
+            levels.Add(new NoiseLevel
+            {
+                Samples = reads.SelectMany(c => c).ToArray(),
+                Position = skew.Args.Take(3).ToArray(),
+                Simplex = true,
+                Corners = reads
+            });
+        }
+        return levels;
+    }
+
+    private static Sx? SimplexSkew(Sx coordinate)
+    {
+        var seen = new HashSet<int>();
+        var stack = new Stack<(Sx Node, int Depth)>();
+        stack.Push((coordinate, 0));
+        while (stack.Count > 0)
+        {
+            var (n, depth) = stack.Pop();
+            if (!seen.Add(n.Id) || depth > 16) continue;
+            if (n.Is("dot") && n.Args.Length == 6 && n.Args.Skip(3).All(a => a.IsConst && MaterialFunctionMatcher.Approx(a.Float, 1f / 3f))) return n;
+            foreach (var a in n.Args) stack.Push((a, depth + 1));
+        }
+        return null;
+    }
+
+    /* SimplexNoise3D_TEX (Random.ush) at the level's position for one draw, with the level's own reads as
+     * its gradients. Each read's texture coordinate has to land on a corner the engine would read. */
+    private static double? SimplexValue(NoiseLevel level, Dictionary<int, double> memo, int draw)
+    {
+        var p = level.Position.Select(x => Evaluate(x, draw, memo)).ToArray();
+        var skew = (p[0] + p[1] + p[2]) / 3;
+        var o = p.Select(x => x + skew).ToArray();
+        var a = o.Select(Math.Floor).ToArray();
+        var f = Enumerable.Range(0, 3).Select(k => o[k] - a[k]).ToArray();
+        var largest = Math.Max(f[0], Math.Max(f[1], f[2]));
+        var smallest = Math.Min(f[0], Math.Min(f[1], f[2]));
+        var expected = new[]
+        {
+            a,
+            a.Select(x => x + 1).ToArray(),
+            Enumerable.Range(0, 3).Select(k => a[k] + (largest == f[k] ? 1 : 0)).ToArray(),
+            Enumerable.Range(0, 3).Select(k => a[k] + (smallest != f[k] ? 1 : 0)).ToArray()
+        };
+
+        double U(double[] c) => (c[0] + c[2] * 17 + 0.5) / GradientExtent;
+        double V(double[] c) => (c[1] + c[2] * 89 + 0.5) / GradientExtent;
+
+        var total = 0.0;
+        var used = new bool[4];
+        foreach (var corner in level.Corners)
+        {
+            var u = Evaluate(corner[0].Args[0], draw, memo);
+            var v = Evaluate(corner[0].Args[1], draw, memo);
+            /* Two corners can be the same texel, so the first one not yet taken that fits is used */
+            var at = Enumerable.Range(0, 4).FirstOrDefault(i => !used[i] && Close(u, U(expected[i])) && Close(v, V(expected[i])), -1);
+            if (at < 0) return null;
+            used[at] = true;
+
+            var c = expected[at];
+            var unskew = (c[0] + c[1] + c[2]) / 6;
+            var delta = Enumerable.Range(0, 3).Select(k => p[k] - (c[k] - unskew)).ToArray();
+            var weight = Math.Clamp(0.6 - delta.Sum(x => x * x), 0, 1);
+            weight *= weight;
+            weight *= weight;
+            var gradient = corner.Select(x => Evaluate(x, draw, memo) * 2 - 1).ToArray();
+            total += (gradient[0] * delta[0] + gradient[1] * delta[1] + gradient[2] * delta[2]) * weight;
+        }
+        return 32 * total;
+    }
 
     /* The level's position is what sits under frac(x / 15) in each texture coordinate */
     private static List<Sx> LevelPositions(Sx coordinate)
@@ -400,7 +514,7 @@ public sealed partial class MaterialGraphEmitter
         h *= 0xFF51AFD7ED558CCDUL;
         h ^= h >> 33;
         var unit = (h >> 11) * (1.0 / (1UL << 53));
-        return IsPerlinSample(n) ? unit : unit * 6 - 3 + (unit < 0.5 ? -0.25 : 0.25);
+        return IsNoiseSample(n) ? unit : unit * 6 - 3 + (unit < 0.5 ? -0.25 : 0.25);
     }
 
     private static double Evaluate(Sx n, int draw, Dictionary<int, double> memo, Func<Sx, Sx>? expand = null)
@@ -486,7 +600,7 @@ public sealed partial class MaterialGraphEmitter
         Connect(e, "Position", position);
         e.Properties["Scale"] = noise.Scale;
         e.Properties["Quality"] = 1;
-        e.Properties["NoiseFunction"] = "ENoiseFunction::NOISEFUNCTION_GradientTex3D";
+        e.Properties["NoiseFunction"] = noise.Simplex ? "ENoiseFunction::NOISEFUNCTION_SimplexTex" : "ENoiseFunction::NOISEFUNCTION_GradientTex3D";
         e.Properties["bTurbulence"] = noise.Turbulence;
         e.Properties["Levels"] = noise.Levels;
         e.Properties["OutputMin"] = noise.OutputMin;

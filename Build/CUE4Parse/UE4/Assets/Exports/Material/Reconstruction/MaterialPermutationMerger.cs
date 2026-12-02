@@ -538,7 +538,21 @@ public static partial class MaterialPermutationMerger
         {
             foreach (var (_, input) in Inputs(token).ToList())
                 if (input["Expression"]?["__node"]?.ToString() is { } name)
+                {
                     input["Expression"] = Reference(name);
+
+                    /* An input made here for a switch carries no channels of its own, and the output it
+                     * names compiles to the whole RGBA unless the input says which part it wants */
+                    if (input["Mask"] == null && state.ByName.TryGetValue(name, out var target)
+                        && MaterialGraphEmitter.OutputMask(target.Type["MaterialExpression".Length..], input.Value<int?>("OutputIndex") ?? 0, true) is { } mask)
+                    {
+                        input["Mask"] = 1;
+                        input["MaskR"] = mask[0] ? 1 : 0;
+                        input["MaskG"] = mask[1] ? 1 : 0;
+                        input["MaskB"] = mask[2] ? 1 : 0;
+                        input["MaskA"] = mask[3] ? 1 : 0;
+                    }
+                }
         }
 
         foreach (var node in state.Nodes) Resolve(node.Properties);
@@ -571,6 +585,17 @@ public static partial class MaterialPermutationMerger
                       + (state.UsedSwitches.Count > 0 ? ": " + string.Join(", ", state.UsedSwitches) : ": none of them differ");
         var warnings = state.Graphs[0].Permutation.Graph["warnings"]?.Values<string>().OfType<string>()
             .Where(w => !w.Contains("the compiled shader never reads")).ToList() ?? [];
+
+        /* A parameter the base graph left unconnected may be one the switches just put back */
+        for (var i = warnings.Count - 1; i >= 0; i--)
+        {
+            const string marker = "were added unconnected: ";
+            var at = warnings[i].IndexOf(marker, StringComparison.Ordinal);
+            if (at < 0) continue;
+            var left = warnings[i][(at + marker.Length)..].Split(", ").Where(n => !state.UsedSwitches.Contains(n)).ToList();
+            if (left.Count == 0) warnings.RemoveAt(i);
+            else warnings[i] = $"{left.Count} parameter(s) the cooked material keeps but the rebuilt graph does not use were added unconnected: {string.Join(", ", left)}";
+        }
         warnings.Insert(0, summary);
         warnings.AddRange(state.Warnings);
         return new JObject { ["exports"] = exports, ["warnings"] = new JArray(warnings.Distinct()) };

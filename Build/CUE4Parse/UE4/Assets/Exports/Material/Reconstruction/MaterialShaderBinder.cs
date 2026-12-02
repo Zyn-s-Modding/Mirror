@@ -141,8 +141,18 @@ public sealed class MaterialShaderBinder : IDxbcBinder
 
     public Dictionary<string, float[]> ViewValues { get; } = new(DefaultViewValues);
 
-    public MaterialShaderBinder(DxbcShader shader, FUniformExpressionSet set)
+    private static readonly UniformLayout DefaultViewLayout = new(ViewUniformLayout57.Members, ViewUniformLayout57.Resources);
+
+    /* The View buffer's layout: UE 5.7's unless the shader is from an engine with another */
+    private readonly UniformLayout _viewLayout;
+
+    /* The other uniform buffers' layouts, by name */
+    private readonly IReadOnlyDictionary<string, UniformLayout> _passLayouts;
+
+    public MaterialShaderBinder(DxbcShader shader, FUniformExpressionSet set, UniformLayout? viewLayout = null, IReadOnlyDictionary<string, UniformLayout>? passLayouts = null)
     {
+        _viewLayout = viewLayout ?? DefaultViewLayout;
+        _passLayouts = passLayouts ?? PassUniformLayouts57.Layouts;
         _shader = shader;
         _set = set;
         _viewSlot = shader.FindUniformBuffer("View");
@@ -228,9 +238,9 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         if (_textureRegisters.TryGetValue(resource, out var b))
         {
             var ub = UniformName(b.Ub);
-            if (b.Ub == _viewSlot && ViewUniformLayout57.ResourceName(b.ResourceIndex) is { } viewName)
+            if (b.Ub == _viewSlot && _viewLayout.ResourceName(b.ResourceIndex) is { } viewName)
                 return $"View.{viewName}";
-            if (PassUniformLayouts57.Layouts.TryGetValue(ub, out var layout) && layout.ResourceName(b.ResourceIndex) is { } name)
+            if (_passLayouts.TryGetValue(ub, out var layout) && layout.ResourceName(b.ResourceIndex) is { } name)
                 return $"{ub}.{name}";
             return $"{ub}.r{b.ResourceIndex}";
         }
@@ -242,9 +252,9 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         if (!_samplerRegisters.TryGetValue(register, out var b)) return null;
         if (b.Ub == _materialSlot) return null;
         var ub = UniformName(b.Ub);
-        if (b.Ub == _viewSlot && ViewUniformLayout57.ResourceName(b.ResourceIndex) is { } viewName)
+        if (b.Ub == _viewSlot && _viewLayout.ResourceName(b.ResourceIndex) is { } viewName)
             return $"View.{viewName}";
-        if (PassUniformLayouts57.Layouts.TryGetValue(ub, out var layout) && layout.ResourceName(b.ResourceIndex) is { } name)
+        if (_passLayouts.TryGetValue(ub, out var layout) && layout.ResourceName(b.ResourceIndex) is { } name)
             return $"{ub}.{name}";
         return null;
     }
@@ -255,7 +265,7 @@ public sealed class MaterialShaderBinder : IDxbcBinder
     {
         if (slot == _viewSlot)
         {
-            if (!ViewUniformLayout57.TryResolve(row, component, out var member, out var element, out var index))
+            if (!_viewLayout.TryResolve(row, component, out var member, out var element, out var index))
                 return f.Leaf(ViewCategory, row, component, 0, $"View[{row}].{"xyzw"[component]}");
 
             var label = member.Count > 1 ? $"View.{member.Name}[{element}]" : $"View.{member.Name}";
@@ -284,7 +294,7 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         }
 
         var ubName = UniformName(slot);
-        if (PassUniformLayouts57.Layouts.TryGetValue(ubName, out var passLayout) && passLayout.TryResolve(row, component, out var passMember, out var passElement, out var passIndex))
+        if (_passLayouts.TryGetValue(ubName, out var passLayout) && passLayout.TryResolve(row, component, out var passMember, out var passElement, out var passIndex))
         {
             if (passMember.Count == 1 && PassValues.TryGetValue(passMember.Name, out var passValues) && passIndex < passValues.Length && !float.IsNaN(passValues[passIndex]))
                 return passMember.Kind == 'f' ? f.Float(passValues[passIndex]) : f.Int((int) passValues[passIndex]);
@@ -378,4 +388,29 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         mul.Args.Any(a => a.IsConst && a.Int == 44) && mul.Args.Any(a => a.Kind == SxKind.Leaf && a.Label?.StartsWith("PRIMITIVE_ID") == true);
 
     public Sx? BindSample(SxFactory f, Sx sample) => null;
+
+    /* A vertex shader binds its textures and samplers to registers of its own. Its samples are moved past
+     * this base (MaterialShaderAnalyzer.AnalyzeVertexShader) and its bindings taken in here at the same
+     * offset, each uniform buffer by name, so one binder answers for both shaders. */
+    public const int VertexRegisterBase = 1000;
+
+    /* Where a second pixel shader's registers go, the 4.20 distortion pass beside the base pass */
+    public const int DistortionRegisterBase = 2000;
+
+    public void AdoptVertexRegisters(MaterialShaderBinder vertex) => AdoptRegisters(vertex, VertexRegisterBase);
+
+    public void AdoptRegisters(MaterialShaderBinder vertex, int registerBase)
+    {
+        int Slot(int ub)
+        {
+            /* A buffer the pixel shader doesn't bind is kept apart from any slot, -1 included */
+            var slot = _shader.FindUniformBuffer(vertex.UniformName(ub));
+            return slot >= 0 ? slot : -2;
+        }
+
+        foreach (var (register, b) in vertex._textureRegisters)
+            _textureRegisters.TryAdd(registerBase + register, (Slot(b.Ub), b.ResourceIndex));
+        foreach (var (register, b) in vertex._samplerRegisters)
+            _samplerRegisters.TryAdd(registerBase + register, (Slot(b.Ub), b.ResourceIndex));
+    }
 }

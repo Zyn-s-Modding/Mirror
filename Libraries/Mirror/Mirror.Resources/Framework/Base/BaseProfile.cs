@@ -65,7 +65,9 @@ public partial class BaseProfile : ObservableValidator
 
     public void UpdateSchemaVersion() => SchemaVersion = LatestSchemaVersion;
     
-    [JsonIgnore]
+    /* Worked out from the validators, never stored: the attribute is on the generated property, as one on
+     * the field alone left it saved, and a profile saved while invalid stayed that way when read back */
+    [property: JsonIgnore]
     [ObservableProperty]
     private bool _hasValidationErrors;
 
@@ -76,7 +78,7 @@ public partial class BaseProfile : ObservableValidator
         ErrorsChanged += (_, _) => ValidateErrors();
     }
 
-    private void ValidateErrors()
+    protected void ValidateErrors()
     {
         HasValidationErrors =
             HasErrors ||

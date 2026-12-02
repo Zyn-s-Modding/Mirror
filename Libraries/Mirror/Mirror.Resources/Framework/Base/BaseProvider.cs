@@ -176,12 +176,60 @@ public class BaseProvider : AbstractVfsFileProvider, IFileProvider
         return added;
     }
 
+    /* How many loose files were registered, for a build cooked without packaging */
+    public int LooseFilesRegistered { get; private set; }
+
     private void RegisterFiles(DirectoryInfo directory)
     {
+        /* A build cooked without packaging has no containers to look for, and searching it for them
+         * only turns up the browser's own .pak files under Engine/Binaries/ThirdParty */
+        if (LooseContent.FindRoot(directory.FullName) is { } looseRoot)
+        {
+            RegisterLooseFiles(looseRoot);
+            return;
+        }
+
+        /* Only the containers are opened. Anything else handed in here was opened and dropped, which
+         * for a folder of loose content is one handle per file left for the collector. */
         foreach (var file in directory.EnumerateFiles("*.*", EnumerationOptions))
         {
+            if (!IsContainer(file)) continue;
+
             RegisterVfs(file.FullName, [ file.OpenRead() ], it => new FStreamArchive(it, File.OpenRead(it), Versions));
         }
+    }
+
+    private static bool IsContainer(FileInfo file)
+    {
+        var extension = file.Extension.TrimStart('.');
+
+        return extension.Equals("pak", StringComparison.OrdinalIgnoreCase) ||
+               extension.Equals("upak", StringComparison.OrdinalIgnoreCase) ||
+               extension.Equals("utoc", StringComparison.OrdinalIgnoreCase) ||
+               extension.Equals("uondemandtoc", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /* Every file of a kind the engine reads, at the path it has relative to the install, which is the
+     * path a pak mounted at the install would have given it: <Project>/Content/..., Engine/Content/...
+     * The .uproject goes in as well, since it is what names the project. */
+    private void RegisterLooseFiles(DirectoryInfo root)
+    {
+        var files = new Dictionary<string, GameFile>(PathComparer);
+
+        foreach (var file in root.EnumerateFiles("*.*", EnumerationOptions))
+        {
+            var extension = file.Extension.TrimStart('.');
+
+            if (!GameFile.UeKnownExtensionsSet.Contains(extension) &&
+                !extension.Equals("uproject", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var gameFile = new OsGameFile(root, file, string.Empty, Versions);
+            files[gameFile.Path] = gameFile;
+        }
+
+        Files.AddFiles(files);
+        LooseFilesRegistered = files.Count;
+        LooseFileCount += files.Count;
     }
 }
 

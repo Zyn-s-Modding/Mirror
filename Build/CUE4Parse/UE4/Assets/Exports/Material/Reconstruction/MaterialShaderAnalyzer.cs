@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using CUE4Parse.FileProvider.Vfs;
+using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse.UE4.Shaders;
 using CUE4Parse.UE4.Shaders.Dxbc;
 
@@ -27,6 +28,12 @@ public sealed class MaterialPinSet
     /* The vertex factory the analysed shader was compiled for, which decides what each interpolant
      * carries; empty for a shader that belongs to no vertex factory */
     public string VertexFactory = "";
+
+    /* A material cooked by 4.20 to 4.24 has no preshaders to lay out its uniform buffer, so its buffer map
+     * and its texture list (which it does not save) come with it */
+    public Dictionary<int, (PreshaderNode Node, int Component)>? BufferMap;
+    public FPackageIndex[]? ReferencedTextures;
+    public bool IsLegacy;
 }
 
 public static class MaterialShaderAnalyzer
@@ -38,7 +45,7 @@ public static class MaterialShaderAnalyzer
     {
         var resource = FindResource(material);
         var shaderMap = resource?.LoadedShaderMap;
-        if (shaderMap?.Content is not FMaterialShaderMapContent content) return null;
+        if (shaderMap?.Content is not FMaterialShaderMapContent content) return MaterialLegacy.Analyze(material, forceShader);
 
         var set = content.MaterialCompilationOutput.UniformExpressionSet;
         var resolver = FShaderLibraryResolver.For(provider);
@@ -72,7 +79,31 @@ public static class MaterialShaderAnalyzer
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
 
-        return AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory);
+        var pins = AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory);
+
+        /* The vertex shader of the same vertex factory that hands the pixel shader the most (the base
+         * pass's, with the tangent basis among its outputs) */
+        var vertex = new List<(DxbcShader Shader, int Instructions)>();
+        for (var i = 0; i < count; i++)
+        {
+            if (!factories.TryGetValue(i, out var factory) || factory != chosen.Factory) continue;
+            if (!resolver.TryGetShader(shaderMap, i, out var blob) || blob.Frequency != EShaderFrequency.SF_Vertex) continue;
+            var shader = DxbcShader.TryParse(blob.Raw);
+            if (shader == null || shader.IsDxil || shader.IsPixelShader) continue;
+            if (shader.FindUniformBuffer("Material") < 0 && set.UniformPreshaderBufferSize > 0) continue;
+            if (!shader.Outputs.Any(o => o.SemanticName.Equals("SV_Position", StringComparison.OrdinalIgnoreCase))) continue;
+            vertex.Add((shader, shader.Program.Length));
+        }
+        if (vertex.Count > 0)
+        {
+            var best = vertex
+                .OrderByDescending(v => v.Shader.Outputs.Any(o => o.Semantic.Equals("TEXCOORD11", StringComparison.OrdinalIgnoreCase)))
+                .ThenByDescending(v => v.Shader.Outputs.Count)
+                .ThenBy(v => v.Instructions)
+                .First().Shader;
+            AnalyzeVertexShader(pins, best, DxbcProgram.Decode(best.Program));
+        }
+        return pins;
     }
 
     public static readonly string[] SpriteFactories = ["FNiagaraSpriteVertexFactory", "FParticleSpriteVertexFactory", "FGPUSpriteVertexFactory"];
@@ -94,22 +125,22 @@ public static class MaterialShaderAnalyzer
 
     private static bool IsAuxiliaryPass(DxbcShader shader) => shader.UniformBufferNames.Any(n => AuxiliaryPassBuffers.Contains(n));
 
-    public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index, string vertexFactory = "")
+    public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index, string vertexFactory = "", UniformLayout? viewLayout = null, bool legacy = false, IReadOnlyDictionary<string, UniformLayout>? passLayouts = null, bool postProcess = false)
     {
-        var binder = new MaterialShaderBinder(shader, set);
+        var binder = new MaterialShaderBinder(shader, set, viewLayout, passLayouts);
         var executor = new DxbcSymbolicExecutor(shader, program, binder);
         var raw = executor.Run();
         var f = executor.F;
 
-        var result = new MaterialPinSet { Factory = f, Binder = binder, ExpressionSet = set, Shader = shader, ShaderIndex = index, Raw = raw, VertexFactory = vertexFactory };
+        var result = new MaterialPinSet { Factory = f, Binder = binder, ExpressionSet = set, Shader = shader, ShaderIndex = index, Raw = raw, VertexFactory = vertexFactory, IsLegacy = legacy };
         result.Warnings.AddRange(raw.Warnings.Distinct());
 
         var memo = new Dictionary<int, Sx>();
-        Sx Clean(Sx x) => f.Rewrite(x, n => EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vertexFactory) ?? PrimitiveUniform(f, n), memo);
+        Sx Clean(Sx x) => f.Rewrite(x, n => (postProcess ? MaterialLegacy.PostProcessIdiom(f, binder, n) : null) ?? (legacy ? MaterialLegacy.MaskedValue(f, n) : null) ?? EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vertexFactory) ?? PrimitiveUniform(f, n) ?? (legacy ? MaterialLegacy.EngineIdiom(f, n) : null), memo);
         var defaultMemo = new Dictionary<int, Sx>();
         var unlitMemo = new Dictionary<int, Sx>();
         Sx Resolve(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, false), defaultMemo);
-        Sx ResolveUnlit(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, true) ?? LightingSource(f, n), unlitMemo);
+        Sx ResolveUnlit(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, true) ?? LightingSource(f, n) ?? (legacy ? MaterialLegacy.LightingSource(f, n) : null), unlitMemo);
 
         var anchored = raw.Outputs.ToDictionary(kv => kv.Key, kv => Clean(kv.Value));
         var outputs = anchored.ToDictionary(kv => kv.Key, kv => Resolve(kv.Value));
@@ -118,7 +149,8 @@ public static class MaterialShaderAnalyzer
 
         var targets = shader.Outputs.Where(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)).ToList();
         result.OutputCount = targets.Count;
-        result.IsDeferred = targets.Count >= 4 && shader.UniformBufferNames.Contains("OpaqueBasePass");
+        /* 4.20's base pass has no pass uniform buffer; its deferred shaders are told by writing the GBuffer */
+        result.IsDeferred = targets.Count >= 4 && (shader.UniformBufferNames.Contains("OpaqueBasePass") || legacy);
 
         if (raw.DiscardConditions.Count > 0)
             result.OpacityMaskCondition = raw.DiscardConditions.Select(x => Resolve(Clean(x))).Aggregate((a, b) => f.Op("or", a, b));
@@ -132,7 +164,7 @@ public static class MaterialShaderAnalyzer
             result.Pins["Metallic"] = [StripSaturate(O(2, 0))];
             result.Pins["Specular"] = [StripSaturate(O(2, 1))];
             result.Pins["Roughness"] = [StripMinRoughness(StripSaturate(O(2, 2)))];
-            result.Pins["AmbientOcclusion"] = [StripSaturate(StripAoBounce(O(3, 3)))];
+            result.Pins["AmbientOcclusion"] = [legacy ? MaterialLegacy.AmbientOcclusion(f, O(3, 3), result.Warnings) : StripSaturate(StripAoBounce(O(3, 3)))];
             Sx? Emissive(int c) => O(0, c) is { } e ? StripEmissive(f, ResolveUnlit(e)) : null;
             result.Pins["EmissiveColor"] = [Emissive(0), Emissive(1), Emissive(2)];
 
@@ -141,6 +173,7 @@ public static class MaterialShaderAnalyzer
             {
                 var decoded = n.Select(x => DecodeUnorm(f, x!)).ToArray();
                 var tangent = decoded.Select(Tangent).ToArray();
+                if (legacy) tangent = tangent.Select(x => MaterialLegacy.StripTwoSidedSign(f, x)).ToArray();
                 result.Pins["Normal"] = StripNormalize(tangent);
             }
 
@@ -153,6 +186,9 @@ public static class MaterialShaderAnalyzer
 
             for (var reg = 4; reg < targets.Count; reg++)
                 result.Pins[$"GBuffer{(char) ('A' + reg - 1)}"] = Enumerable.Range(0, 4).Select(c => O(reg, c) is { } g ? ResolveUnlit(g) : f.Float(0)).ToArray();
+
+            if (result.Pins.TryGetValue("GBufferD", out var custom))
+                DecodeCustomData(f, result, custom);
         }
         else
         {
@@ -186,7 +222,7 @@ public static class MaterialShaderAnalyzer
                     result.Pins["Metallic"] = [f.Float(0)];
                     if (s != null) result.Pins["Specular"] = [f.Op("div", s[0], f.Float(0.08f))];
                 }
-                if (FindAnchored(roots, "RoughnessOverrideParameter", 1) is { } roughness) result.Pins["Roughness"] = roughness.Select(x => StripMinRoughness(Resolve(x))).ToArray();
+                if (FindAnchored(roots, "RoughnessOverrideParameter", 1, f.Float(0)) is { } roughness) result.Pins["Roughness"] = roughness.Select(x => StripMinRoughness(Resolve(x))).ToArray();
                 if (FindAnchored(roots, "AmbientOcclusionOverrideParameter", 1) is { } ao) result.Pins["AmbientOcclusion"] = ao.Select(Resolve).ToArray();
                 if (FindAnchored(roots, "NormalOverrideParameter", 3) is { } normal)
                 {
@@ -213,13 +249,278 @@ public static class MaterialShaderAnalyzer
             }
 
             result.Pins["EmissiveColor"] = [StripEmissive(f, color[0]), StripEmissive(f, color[1]), StripEmissive(f, color[2])];
-            if (alpha != null) result.Pins["Opacity"] = [alpha];
+            /* Additive blending writes Color * Fog.a * Opacity with an alpha of 0: Opacity is already in the
+             * color, and the pin is left at its default of 1 so it isn't applied a second time */
+            if (alpha != null && !(targets.Count < 2 && alpha.IsFloat(0))) result.Pins["Opacity"] = [alpha];
         }
 
         foreach (var key in result.Pins.Keys.ToList())
             result.Pins[key] = result.Pins[key].Select(x => x ?? f.Float(0)).ToArray();
 
         return result;
+    }
+
+    /* 4.20 draws refraction in a pass of its own (DistortAccumulatePS.usf), which writes only a screen offset:
+     *   offset = normalize(TransformTangentVectorToView(Normal)).xy * (Refraction - 1) * ViewSize * BufferInvSize
+     *            * DistortionParams.zw * (0.00023, -0.00023) * FovFix * saturate(depth fade) * 4,
+     * with o0.x = max(0, offset.x). A distortion material's base pass often has nothing wired at all, so this is
+     * where its Normal and Refraction are. The Normal is found by its NormalOverrideParameter anchor, as for lit
+     * translucency. What is left of offset.x once the view normal, the engine's own values and the depth fade are
+     * taken out is Refraction - 1, with the constants of the expression folded into the engine's. */
+    public static void AnalyzeDistortion(MaterialPinSet pins, DxbcShader shader, DxbcProgram program, UniformLayout? viewLayout = null, IReadOnlyDictionary<string, UniformLayout>? passLayouts = null)
+    {
+        var f = pins.Factory;
+        var binder = new MaterialShaderBinder(shader, pins.ExpressionSet, viewLayout, passLayouts);
+        var raw = new DxbcSymbolicExecutor(shader, program, binder, f).Run();
+        if (raw.Output(0, 0) is not { } written)
+        {
+            pins.Warnings.Add("the distortion pass writes no offset: Normal and Refraction not read");
+            return;
+        }
+
+        var vf = pins.VertexFactory;
+        var legacy = pins.IsLegacy;
+        var memo = new Dictionary<int, Sx>();
+        Sx Clean(Sx x) => f.Rewrite(x, n => (legacy ? MaterialLegacy.MaskedValue(f, n) : null) ?? EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vf) ?? PrimitiveUniform(f, n) ?? (legacy ? MaterialLegacy.EngineIdiom(f, n) : null), memo);
+        var resolveMemo = new Dictionary<int, Sx>();
+        Sx Resolve(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, false), resolveMemo);
+
+        /* Its samples move to registers of their own in the base pass's binder, which is the one the emitter asks */
+        pins.Binder.AdoptRegisters(binder, MaterialShaderBinder.DistortionRegisterBase);
+        var movedMemo = new Dictionary<int, Sx>();
+        Sx Move(Sx x) => f.Rewrite(x, n => n.Kind == SxKind.Sample && n.A >= 0 && n.A < MaterialShaderBinder.VertexRegisterBase
+            ? f.Sample(n.Op, n.A + MaterialShaderBinder.DistortionRegisterBase, n.B >= 0 ? n.B + MaterialShaderBinder.DistortionRegisterBase : n.B, n.C, n.Args, n.Label)
+            : null, movedMemo);
+
+        var root = Clean(written);
+        if (root.Is("max") && root.Args.Length == 2 && root.Args.Any(a => a.IsFloat(0)))
+            root = root.Args[0].IsFloat(0) ? root.Args[1] : root.Args[0];
+
+        static bool IsNormalAnchor(Sx n) => MaterialShaderBinder.TryAnchor(n, out var member, out _) && member == "NormalOverrideParameter";
+
+        /* A lit translucent base pass has the Normal already, read where it is shaded rather than bent */
+        if (!pins.Pins.ContainsKey("Normal") && FindAnchored([root], "NormalOverrideParameter", 3) is { } normal)
+        {
+            var tbnMemo = new Dictionary<int, Sx>();
+            pins.Pins["Normal"] = normal.Select(x => Move(f.Rewrite(Resolve(x), n => TangentBasisIdentity(f, n, vf), tbnMemo))).ToArray();
+        }
+
+        var factors = new List<Sx>();
+        void Flatten(Sx x)
+        {
+            if (x.Is("mul") && x.Args.Length == 2)
+            {
+                Flatten(x.Args[0]);
+                Flatten(x.Args[1]);
+            }
+            else factors.Add(x);
+        }
+        Flatten(root);
+
+        var scale = 1f;
+        var refraction = new List<Sx>();
+        foreach (var x in factors)
+        {
+            if (x.IsConst) { scale *= x.Float; continue; }
+            /* the depth fade, and the view normal with its length */
+            if (x.Is("saturate") || Reads(x, IsNormalAnchor)) continue;
+            /* the engine's own values: the view, the pass's DistortionParams */
+            if (!Reads(x, n => n.IsLeaf(MaterialShaderBinder.MaterialCategory) || n.Kind == SxKind.Sample && binder.MaterialTexture(n.A) != null
+                    || n.Kind == SxKind.Leaf && n.Op == "in" && n.Label?.StartsWith("SV_") != true)) continue;
+            refraction.Add(x);
+        }
+
+        const float engineScale = 0.00023f * 4f;
+        var folded = scale / engineScale;
+        Sx less = refraction.Count == 0 ? f.Float(folded) : refraction.Aggregate((a, b) => f.Op("mul", a, b));
+        if (refraction.Count > 0 && MathF.Abs(folded - 1f) > 1e-4f) less = f.Op("mul", less, f.Float(folded));
+        pins.Pins["Refraction"] = [Move(Resolve(f.Op("add", less, f.Float(1))))];
+        pins.Warnings.Add("read from the distortion pass as well: Refraction, and the Normal where the base pass has none");
+    }
+
+    /* World Position Offset is in the vertex shader alone: the base pass adds it to the vertex's translated
+     * world position before projecting it, SV_Position = (TranslatedWorldPosition + WPO) * TranslatedWorldToClip.
+     * The shader is run in the pixel shader's factory, so what the two share is the same node; the position
+     * fed to the projection is read back from SV_Position.x by its TranslatedWorldToClip[i][0] coefficients,
+     * and the vertex's own position taken out of each, leaving the offset.
+     *
+     * Inside the offset the engine's inputs are named for the emitter: the vertex's translated world position
+     * (the material's world position is that less PreViewTranslation, which the emitter already folds), and
+     * whatever the shader also hands the pixel shader, as the input it arrives as there. */
+    public static void AnalyzeVertexShader(MaterialPinSet pins, DxbcShader shader, DxbcProgram program, UniformLayout? viewLayout = null, IReadOnlyDictionary<string, UniformLayout>? passLayouts = null, Func<SxFactory, Sx, Sx?>? vertexInputs = null)
+    {
+        /* A sprite's vertex is the particle's position plus its camera facing corner, which reads the same
+         * as an offset would; there is no telling the two apart */
+        if (SpriteFactories.Contains(pins.VertexFactory)) return;
+
+        var f = pins.Factory;
+        var binder = new MaterialShaderBinder(shader, pins.ExpressionSet, viewLayout, passLayouts);
+        pins.Binder.AdoptVertexRegisters(binder);
+        var raw = new DxbcSymbolicExecutor(shader, program, binder, f).Run();
+
+        var position = shader.Outputs.FirstOrDefault(o => o.SemanticName.Equals("SV_Position", StringComparison.OrdinalIgnoreCase));
+        if (position == null || raw.Output(position.Register, 0) is not { } clip) return;
+
+        /* Only a position the material has a hand in is worth a warning when it can't be read: one that
+         * reads the material's uniform buffer or one of its textures */
+        var material = binder;
+        void Unread(string why)
+        {
+            if (Reads(clip, n => n.IsLeaf(MaterialShaderBinder.MaterialCategory) || n.Kind == SxKind.Sample && material.MaterialTexture(n.A) != null))
+                pins.Warnings.Add($"{why}: World Position Offset not read");
+        }
+
+        /* The vertex shader's samples move to the registers the pixel shader's binder now knows them by */
+        var movedMemo = new Dictionary<int, Sx>();
+        Sx Move(Sx x) => f.Rewrite(x, n => n.Kind == SxKind.Sample && n.A >= 0 && n.A < MaterialShaderBinder.VertexRegisterBase
+            ? f.Sample(n.Op, n.A + MaterialShaderBinder.VertexRegisterBase, n.B >= 0 ? n.B + MaterialShaderBinder.VertexRegisterBase : n.B, n.C, n.Args, n.Label)
+            : null, movedMemo);
+
+        /* Every interpolant the vertex shader hands on, matched by node after the same move, becomes the
+         * pixel shader input it arrives as: the tangent basis (TEXCOORD10/11), the texture coordinates the
+         * vertex factory fetched, vertex colour. The emitter already knows what each of those is. */
+        var interpolants = new Dictionary<int, Sx>();
+        foreach (var output in shader.Outputs)
+        {
+            if (output.SemanticName.StartsWith("SV_", StringComparison.OrdinalIgnoreCase)) continue;
+            var input = pins.Shader.Inputs.FirstOrDefault(i => i.Semantic.Equals(output.Semantic, StringComparison.OrdinalIgnoreCase));
+            var register = input?.Register ?? output.Register;
+            for (var c = 0; c < 4; c++)
+            {
+                if ((output.Mask >> c & 1) == 0 || raw.Output(output.Register, c) is not { Kind: not SxKind.Const } v) continue;
+                interpolants.TryAdd(Move(v).Id, f.Leaf("in", register, c, 0, $"{output.Semantic}.{"xyzw"[c]}"));
+            }
+        }
+
+        /* What is left of the vertex's own data, read for the offset alone, is named by the engine's rule */
+        var named = f.Rewrite(Move(clip), n => interpolants.GetValueOrDefault(n.Id) ?? TranslatedWorldPosition(f, n) ?? vertexInputs?.Invoke(f, n));
+        var offset = new Sx[3];
+        for (var i = 0; i < 3; i++)
+        {
+            var projected = Coefficient(f, named, $"View.TranslatedWorldToClip[{i}][0]");
+            if (projected == null)
+            {
+                Unread("SV_Position is not a TranslatedWorldToClip projection");
+                return;
+            }
+
+            var terms = Terms(projected).ToList();
+            var own = terms.FindIndex(t => t.IsLeaf(EngineLeaf) && t.Label == "TranslatedWorldPosition" && t.A == i && t.B == 0);
+            if (own < 0)
+            {
+                Unread("the vertex's own position was not found in SV_Position");
+                return;
+            }
+            terms.RemoveAt(own);
+            offset[i] = terms.Count == 0 ? f.Float(0) : terms.Aggregate((a, b) => f.Op("add", a, b));
+        }
+
+        if (offset.All(o => o.IsFloat(0))) return;
+
+        var cleanMemo = new Dictionary<int, Sx>();
+        var legacy = pins.IsLegacy;
+        pins.Pins["WorldPositionOffset"] = offset
+            .Select(o => f.Rewrite(o, n => EngineIdiom(f, n) ?? PrimitiveUniform(f, n) ?? (legacy ? MaterialLegacy.EngineIdiom(f, n) : null), cleanMemo))
+            .ToArray();
+        pins.Warnings.AddRange(raw.Warnings.Distinct().Where(w => !pins.Warnings.Contains(w)));
+    }
+
+    private static bool Reads(Sx root, Func<Sx, bool> predicate)
+    {
+        var seen = new HashSet<int>();
+        var stack = new Stack<Sx>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var n = stack.Pop();
+            if (!seen.Add(n.Id)) continue;
+            if (predicate(n)) return true;
+            foreach (var a in n.Args) stack.Push(a);
+        }
+        return false;
+    }
+
+    /* The emitter's category for the engine values it builds nodes for (MaterialGraphEmitter.Engine) */
+    private const string EngineLeaf = "eng";
+
+    private static IEnumerable<Sx> Terms(Sx x) => x.Is("add") ? x.Args.SelectMany(Terms) : [x];
+
+    /* What multiplies a leaf in a sum of products, summed over the terms it appears in */
+    private static Sx? Coefficient(SxFactory f, Sx sum, string label)
+    {
+        Sx? total = null;
+        foreach (var term in Terms(sum))
+        {
+            var factors = Factors(term).ToList();
+            var at = factors.FindIndex(a => a.Kind == SxKind.Leaf && a.Label == label);
+            if (at < 0) continue;
+            factors.RemoveAt(at);
+            var product = factors.Count == 0 ? f.Float(1) : factors.Aggregate((a, b) => f.Op("mul", a, b));
+            total = total == null ? product : f.Op("add", total, product);
+        }
+        return total;
+    }
+
+    /* A vertex's translated world position as a 4.20 local vertex factory builds it, from the primitive's
+     * LocalToWorld and the position attribute: the three rotated components, the translation row and
+     * PreViewTranslation, all one sum */
+    private static Sx? TranslatedWorldPosition(SxFactory f, Sx n)
+    {
+        if (!n.Is("add")) return null;
+        var terms = Terms(n).ToList();
+        if (terms.Count != 5) return null;
+
+        var column = -1;
+        bool Column(int c)
+        {
+            if (column >= 0 && column != c) return false;
+            column = c;
+            return true;
+        }
+
+        var rows = new bool[4];
+        var preView = false;
+        foreach (var t in terms)
+        {
+            if (t.Kind == SxKind.Leaf && t.Label is { } label)
+            {
+                if (label.StartsWith("View.PreViewTranslation.") && "xyz".IndexOf(label[^1]) is var c and >= 0 && Column(c) && !preView)
+                {
+                    preView = true;
+                    continue;
+                }
+                if (LocalToWorld(label) is (3, var col) && Column(col) && !rows[3])
+                {
+                    rows[3] = true;
+                    continue;
+                }
+                return null;
+            }
+
+            if (t.Is("mul") && t.Args.Length == 2)
+            {
+                var matrix = t.Args.FirstOrDefault(a => a.Kind == SxKind.Leaf && a.Label != null && LocalToWorld(a.Label) is (< 3, _));
+                var input = t.Args.FirstOrDefault(a => a != matrix);
+                if (matrix != null && input is { Kind: SxKind.Leaf, Op: "in" } && LocalToWorld(matrix.Label!) is var (row, col) &&
+                    input.Label is { } inputLabel && inputLabel.EndsWith("." + "xyz"[row]) && Column(col) && !rows[row])
+                {
+                    rows[row] = true;
+                    continue;
+                }
+            }
+            return null;
+        }
+
+        return preView && rows.All(r => r) ? f.Leaf(EngineLeaf, column, 0, 0, "TranslatedWorldPosition") : null;
+    }
+
+    private static (int Row, int Column)? LocalToWorld(string label)
+    {
+        const string prefix = "Primitive.LocalToWorld[";
+        if (!label.StartsWith(prefix) || label.Length != prefix.Length + 5 || label[prefix.Length + 1] != ']' || label[prefix.Length + 2] != '[' || label[^1] != ']') return null;
+        var row = label[prefix.Length] - '0';
+        var col = label[prefix.Length + 3] - '0';
+        return row is >= 0 and < 4 && col is >= 0 and < 3 ? (row, col) : null;
     }
 
     private static bool IsThinTranslucentCoverage(Sx alpha)
@@ -505,6 +806,42 @@ public static class MaterialShaderAnalyzer
         return false;
     }
 
+    /* The GBuffer's custom data target, as SetGBufferForShadingModel fills it (4.20 through 5.x):
+     *   Subsurface, PreintegratedSkin, TwoSidedFoliage  rgb = sqrt(saturate(SubsurfaceColor)), a = Opacity
+     *   SubsurfaceProfile                                rgb = the profile,                     a = Opacity
+     *   ClearCoat                                        r = ClearCoat, g = ClearCoatRoughness
+     *   Cloth                                            rgb = sqrt(saturate(FuzzColor)),       a = Cloth */
+    private static void DecodeCustomData(SxFactory f, MaterialPinSet result, Sx[] custom)
+    {
+        if (custom.Length < 4) return;
+
+        Sx Color(Sx x)
+        {
+            /* EncodeSubsurfaceColor is a square root; anything the compiler rearranged is squared back */
+            if (x.Is("sqrt") && x.Args.Length == 1) return StripSaturate(x.Args[0])!;
+            return f.Op("mul", x, x);
+        }
+
+        switch (result.ShadingModel)
+        {
+            case 2 or 3 or 6:
+                result.Pins["SubsurfaceColor"] = custom.Take(3).Select(Color).ToArray();
+                result.Pins["Opacity"] = [StripSaturate(custom[3])!];
+                break;
+            case 5:
+                result.Pins["Opacity"] = [StripSaturate(custom[3])!];
+                break;
+            case 4:
+                result.Pins["ClearCoat"] = [StripSaturate(custom[0])!];
+                result.Pins["ClearCoatRoughness"] = [StripSaturate(custom[1])!];
+                break;
+            case 8:
+                result.Pins["SubsurfaceColor"] = custom.Take(3).Select(Color).ToArray();
+                result.Pins["ClearCoat"] = [StripSaturate(custom[3])!];
+                break;
+        }
+    }
+
     private static Sx? AnchorValue(SxFactory f, Sx n, bool unlit)
     {
         if (!MaterialShaderBinder.TryAnchor(n, out var member, out var index)) return null;
@@ -512,10 +849,12 @@ public static class MaterialShaderAnalyzer
         return f.Float(anchor.Scale && unlit ? 0f : anchor.Default);
     }
 
-    private static Sx[]? FindAnchored(Sx[] roots, string member, int components)
+    private static Sx[]? FindAnchored(Sx[] roots, string member, int components, Sx? zero = null)
     {
         var scaleIndex = Array.FindIndex(MaterialShaderBinder.Anchors[member], a => a.Scale);
         var found = new Sx?[components];
+        var biasAlone = new bool[components];
+        var scaleSeen = false;
         var seen = new HashSet<int>();
         var stack = new Stack<Sx>(roots);
         while (stack.Count > 0)
@@ -523,6 +862,11 @@ public static class MaterialShaderAnalyzer
             var node = stack.Pop();
             if (!seen.Add(node.Id)) continue;
             foreach (var a in node.Args) stack.Push(a);
+            if (MaterialShaderBinder.TryAnchor(node, out var am, out var ai) && am == member)
+            {
+                if (ai == scaleIndex) scaleSeen = true;
+                else if (ai < components) biasAlone[ai] = true;
+            }
             if (!node.Is("add") || node.Args.Length != 2) continue;
             for (var side = 0; side < 2; side++)
             {
@@ -535,6 +879,11 @@ public static class MaterialShaderAnalyzer
                         found[bi] ??= product.Args[1 - k];
             }
         }
+        /* value * scale + bias with the value a constant 0 compiles to the bias alone: the scale is
+         * then nowhere in the shader, which is how a zero (glass's roughness, say) is told apart */
+        if (zero != null && !scaleSeen && found.All(x => x == null) && biasAlone.Any(b => b))
+            return Enumerable.Repeat(zero, components).ToArray();
+
         return found.All(x => x == null) ? null : found.Select(x => x ?? found.First(y => y != null)!).ToArray();
     }
 
@@ -559,7 +908,9 @@ public static class MaterialShaderAnalyzer
             foreach (var term in terms)
             {
                 if (!term.Is("mul")) continue;
-                foreach (var a in term.Args)
+                /* the factors of a product, nested products included (additive blending multiplies the
+                 * color by Fog.a and Opacity, which the compiler may group with either side) */
+                foreach (var a in Factors(term))
                     if (InputRegister(a, out var comp) is { } reg && comp == 3 && reg.StartsWith("TEXCOORD"))
                         candidate = reg;
             }
@@ -568,6 +919,8 @@ public static class MaterialShaderAnalyzer
         }
         return found;
     }
+
+    private static IEnumerable<Sx> Factors(Sx x) => x.Is("mul") ? x.Args.SelectMany(Factors) : [x];
 
     private static Sx? FogIdentity(SxFactory f, Sx n, string fog)
     {

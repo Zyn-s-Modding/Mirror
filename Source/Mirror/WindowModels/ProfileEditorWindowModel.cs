@@ -119,6 +119,18 @@ public partial class ProfileEditorWindowModel : ProfileEditorViewModel
             Profile.Version = Profile.PredictBaseUEVersion(Profile.Name);
             SelectedVersionName = Profile.Version.ToString()[5..];
         }
+        /* A build cooked without packaging: named for its project, and read with the engine its
+         * executable says it was built with, since its packages are unversioned */
+        else if (LooseContent.FindRoot(Profile.ArchiveDirectory) is { } looseRoot)
+        {
+            Profile.Name = LooseContent.FindProjectFolder(looseRoot)?.Name ?? looseRoot.Name;
+
+            if (LooseContent.TryReadEngineVersion(looseRoot, out var engine))
+            {
+                Profile.Version = engine;
+                SelectedVersionName = Profile.Version.ToString()[5..];
+            }
+        }
     }
 
     private void OnProfileChanged()

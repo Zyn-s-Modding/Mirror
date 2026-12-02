@@ -112,6 +112,8 @@ public class Profile : BaseProfileDisplay
     
     public async Task Initialize(CancellationToken cancellationToken = default)
     {
+        /* Checked again here rather than trusted from the last save: the folder or the build may have changed since */
+        Validate();
         if (HasValidationErrors)
         {
             const string message = "Profile has errors. Modify the profile to continue.";
@@ -139,6 +141,12 @@ public class Profile : BaseProfileDisplay
         cancellationToken.ThrowIfCancellationRequested();
         
         await InitializeProvider();
+
+        if (Provider is BaseProvider { LooseFilesRegistered: > 0 } looseProvider)
+        {
+            Log.Information($"{Name}: read {looseProvider.LooseFilesRegistered} loose file(s), the build was cooked without packaging");
+        }
+
         await LoadMappings(cancellationToken);
         
         cancellationToken.ThrowIfCancellationRequested();
@@ -903,6 +911,7 @@ public class Profile : BaseProfileDisplay
     public void Validate()
     {
         ValidateAllProperties();
+        ValidateErrors();
     }
     
     public async Task BrowseArchiveDirectoryPath()

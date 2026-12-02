@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.IO;
-using System.Linq;
+
+using Mirror.Resources.Framework.Base;
 
 namespace Mirror.Resources.Validators;
 
@@ -12,21 +13,15 @@ public class ArchiveDirectoryAttribute : ValidationAttribute
         {
             return new ValidationResult("Archive directory is required.");
         }
-        
+
         if (!Directory.Exists(directory))
         {
             return new ValidationResult("Archive directory must exist.");
         }
 
-        var hasGameFiles = Directory.EnumerateFiles(directory)
-            .Any(file =>
-                file.EndsWith(".pak", System.StringComparison.OrdinalIgnoreCase) ||
-                file.EndsWith(".sig", System.StringComparison.OrdinalIgnoreCase) ||
-                file.EndsWith(".ucas", System.StringComparison.OrdinalIgnoreCase) ||
-                file.EndsWith(".utoc", System.StringComparison.OrdinalIgnoreCase));
-
-        return hasGameFiles
+        /* Packed content, or a build cooked without packaging that keeps its content as loose files */
+        return LooseContent.HasContainers(directory) || LooseContent.FindRoot(directory) is not null
             ? ValidationResult.Success
-            : new ValidationResult("Archive directory is missing required game files (*.pak, *.sig, .ucas, .utoc).");
+            : new ValidationResult("Archive directory is missing game files: either containers (*.pak, *.sig, .ucas, .utoc) or a cooked project with loose content (<Project>/<Project>.uproject and <Project>/Content).");
     }
 }

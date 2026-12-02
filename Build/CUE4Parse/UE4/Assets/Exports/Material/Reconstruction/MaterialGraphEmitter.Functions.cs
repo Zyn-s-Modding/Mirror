@@ -261,8 +261,9 @@ public sealed partial class MaterialGraphEmitter
         for (var i = 0; i < graph.Inputs.Count; i++)
         {
             var entry = new JObject { ["ExpressionInputId"] = graph.Properties[graph.Inputs[i]]["Id"]?.DeepClone() };
-            if (FunctionInputValue(call, i) is { } value)
+            if (FunctionInputValue(call, i) is { } found)
             {
+                var value = Strict(found);
                 entry["Input"] = InputJson(value);
                 e.Inputs.Add(value.Node);
             }

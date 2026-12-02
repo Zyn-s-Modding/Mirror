@@ -7,6 +7,7 @@ using CUE4Parse.FileProvider;
 using CUE4Parse.FileProvider.Vfs;
 using CUE4Parse.UE4.AssetRegistry;
 using CUE4Parse.UE4.Assets.Objects;
+using CUE4Parse.UE4.Objects.UObject;
 using Newtonsoft.Json.Linq;
 
 namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
@@ -21,7 +22,7 @@ public static class MaterialPermutations
     public static Dictionary<string, bool> SwitchDefaults(UMaterial material)
     {
         var defaults = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        if (material.CachedExpressionData is not { } cached) return defaults;
+        if (material.CachedExpressionData is not { } cached) return LegacySwitchDefaults(material, defaults);
         if (!cached.TryGetAllValues(out FStructFallback[] entries, "RuntimeEntries")) return defaults;
         var slot = (int) EMaterialParameterType.StaticSwitch;
         if (slot >= entries.Length || !entries[slot].TryGetValue(out FMaterialParameterInfo[] infos, "ParameterInfoSet")) return defaults;
@@ -29,6 +30,38 @@ public static class MaterialPermutations
         for (var i = 0; i < infos.Length; i++)
             if (infos[i].Association == EMaterialParameterAssociation.GlobalParameter)
                 defaults[infos[i].Name.Text] = i < values.Length && values[i];
+        return defaults;
+    }
+
+    /* A 4.x cook has no cached parameter list, but keeps the switch expressions themselves in the
+     * material's expression list (they are what an instance overrides), each with its default */
+    private static Dictionary<string, bool> LegacySwitchDefaults(UMaterial material, Dictionary<string, bool> defaults)
+    {
+        FPackageIndex[] list;
+        try
+        {
+            if (!material.TryGetValue(out list, "Expressions")) return defaults;
+        }
+        catch (Exception)
+        {
+            return defaults;
+        }
+
+        foreach (var index in list)
+        {
+            if (index == null || index.IsNull) continue;
+            try
+            {
+                if (!index.TryLoad(out UObject expression)) continue;
+                if (expression.ExportType is not ("MaterialExpressionStaticSwitchParameter" or "MaterialExpressionStaticBoolParameter")) continue;
+                if (!expression.TryGetValue(out FName name, "ParameterName") || name.IsNone) continue;
+                defaults.TryAdd(name.Text, expression.TryGetValue(out bool value, "DefaultValue") && value);
+            }
+            catch (Exception)
+            {
+                /* A switch that will not load is one fewer to split on */
+            }
+        }
         return defaults;
     }
 
@@ -97,6 +130,12 @@ public static class MaterialPermutations
         var index = InstanceIndex(provider);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var queue = new Queue<string>([objectPath]);
+
+        /* The registry names parents the way the game does (/Game/...), and a package loaded from the
+         * files is named by where it sits in them (Project/Content/...) */
+        var content = objectPath.IndexOf("/Content/", StringComparison.OrdinalIgnoreCase);
+        if (!objectPath.StartsWith('/') && content > 0)
+            queue.Enqueue("/Game/" + objectPath[(content + "/Content/".Length)..]);
         while (queue.Count > 0)
         {
             if (!index.TryGetValue(queue.Dequeue(), out var children)) continue;

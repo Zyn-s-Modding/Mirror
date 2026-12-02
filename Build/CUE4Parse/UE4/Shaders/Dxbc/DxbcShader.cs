@@ -208,8 +208,10 @@ public sealed class DxbcShader
                 {
                     var len = BitConverter.ToInt32(raw, p);
                     p += 4;
-                    if (len <= 0 || p + len > data + size) break;
-                    UniformBufferNames.Add(Encoding.ASCII.GetString(raw, p, len).TrimEnd('\0'));
+                    if (len < 0 || p + len > data + size) break;
+                    /* A slot no uniform buffer is bound to has an empty name, and is kept so the slots
+                     * after it keep their indices */
+                    UniformBufferNames.Add(len == 0 ? "" : Encoding.ASCII.GetString(raw, p, len).TrimEnd('\0'));
                     p += len;
                 }
             }

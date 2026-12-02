@@ -209,6 +209,66 @@ public static class AudioUtilities
         return true;
     }
 
+    /* Decodes an Ogg Vorbis file to 16-bit PCM wav beside it. UE4's sound factory reads wav and
+     * nothing else (Ogg import only arrived in UE5), and Vorbis is what UE4 titles cook, so this is
+     * done here rather than left to a decoder that has to be installed by hand. */
+    public static bool TryVorbisToWav(string sourcePath, out string wavPath)
+    {
+        wavPath = string.Empty;
+        if (!File.Exists(sourcePath)) return false;
+
+        var target = Path.ChangeExtension(sourcePath, ".wav");
+        try
+        {
+            using var reader = new NVorbis.VorbisReader(sourcePath);
+            var channels = reader.Channels;
+            var sampleRate = reader.SampleRate;
+            if (channels <= 0 || sampleRate <= 0) return false;
+
+            using var output = new FileStream(target, FileMode.Create, FileAccess.Write);
+            using var writer = new BinaryWriter(output);
+
+            /* RIFF header, sizes patched once the data length is known */
+            writer.Write("RIFF"u8);
+            writer.Write(0);
+            writer.Write("WAVE"u8);
+            writer.Write("fmt "u8);
+            writer.Write(16);
+            writer.Write((short) 1);
+            writer.Write((short) channels);
+            writer.Write(sampleRate);
+            writer.Write(sampleRate * channels * 2);
+            writer.Write((short) (channels * 2));
+            writer.Write((short) 16);
+            writer.Write("data"u8);
+            writer.Write(0);
+
+            var buffer = new float[sampleRate * channels];
+            long dataBytes = 0;
+            int read;
+            while ((read = reader.ReadSamples(buffer, 0, buffer.Length)) > 0)
+            {
+                for (var i = 0; i < read; i++)
+                    writer.Write((short) Math.Round(Math.Clamp(buffer[i], -1f, 1f) * short.MaxValue));
+                dataBytes += read * 2L;
+            }
+
+            writer.Seek(4, SeekOrigin.Begin);
+            writer.Write((int) (36 + dataBytes));
+            writer.Seek(40, SeekOrigin.Begin);
+            writer.Write((int) dataBytes);
+        }
+        catch (Exception exception)
+        {
+            Log.Warning($"Failed to decode {Path.GetFileName(sourcePath)} as Vorbis: {exception.Message}");
+            try { File.Delete(target); } catch { /* a partial file is only left behind */ }
+            return false;
+        }
+
+        wavPath = target;
+        return true;
+    }
+
     /* Mime type for a format, so a response says what it is carrying */
     public static string MimeTypeFor(string? audioFormat)
     {
