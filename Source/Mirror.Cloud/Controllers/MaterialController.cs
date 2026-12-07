@@ -101,7 +101,10 @@ public partial class CloudApiController
         try
         {
             var functions = FunctionLibraryFor(profile.Provider.Versions);
-            var emitter = new MaterialGraphEmitter(pins, material, profile.Provider, functions);
+            /* The game's own functions, cooked down to nothing, put back as calls where they could be
+             * reversed from the materials calling them */
+            var gameFunctions = GameFunctionsFor(profile.Provider, material);
+            var emitter = new MaterialGraphEmitter(pins, material, profile.Provider, functions, gameFunctions);
             result = emitter.Build();
 
             /* Static switches only show the branch they take by default in the material's own shaders.
@@ -109,7 +112,7 @@ public partial class CloudApiController
              * graphs of all of them are merged into one with the switches put back. */
             if (permutations != false)
                 result = MaterialPermutations.Reconstruct(profile.Provider, material, result,
-                    (instancePins, instance) => new MaterialGraphEmitter(instancePins, instance, profile.Provider, functions).Build());
+                    (instancePins, instance) => new MaterialGraphEmitter(instancePins, instance, profile.Provider, functions, gameFunctions).Build());
 
             if (emitter.OpacityMaskClipValue is { } clip) result["opacityMaskClipValue"] = clip;
         }

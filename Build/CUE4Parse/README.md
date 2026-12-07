@@ -44,6 +44,8 @@ of its own for keeps the layout that entry gives it (`UE4/Versions/UnversionedLa
 | `UE4/Objects/RigVM/FRigVMByteCode.cs` | Reads `ExecuteCallable`, and callable names as FNames from `NativizedFunctionAsCallables` on. |
 | `UE4/Objects/RigVM/FRigVMMemoryStorageStruct.cs` | Asks the property bag below for its values. |
 | `UE4/Objects/StructUtils/FInstancedPropertyBag.cs` | Reads a property bag's values (RigVM memory) instead of skipping them. |
+| `FileProvider/Objects/GameFile.cs` | Takes loose `.ufont` files, so a game that ships unpacked keeps the typefaces its font faces load beside the package. |
+| `UE4/Assets/Exports/Animation/AnimCurveTypes.cs` | Names a float curve from its smart name (`Name`) before 5.3, when `CurveName` does not exist yet, so 4.x curves keep their names. |
 
 ## Material reconstruction (added)
 

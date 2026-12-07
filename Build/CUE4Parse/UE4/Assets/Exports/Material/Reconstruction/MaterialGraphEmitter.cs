@@ -59,10 +59,13 @@ public sealed partial class MaterialGraphEmitter
     public readonly List<string> Warnings = [];
 
     private readonly MaterialFunctionLibrary? _functions;
+    private readonly IReadOnlyDictionary<string, MaterialFunctionGraph>? _gameFunctions;
 
-    public MaterialGraphEmitter(MaterialPinSet pins, UMaterialInterface material, IFileProvider provider, MaterialFunctionLibrary? functions = null)
+    public MaterialGraphEmitter(MaterialPinSet pins, UMaterialInterface material, IFileProvider provider, MaterialFunctionLibrary? functions = null,
+        IReadOnlyDictionary<string, MaterialFunctionGraph>? gameFunctions = null)
     {
         _functions = functions;
+        _gameFunctions = gameFunctions;
         _pins = pins;
         _material = material;
         _provider = provider;
@@ -183,6 +186,7 @@ public sealed partial class MaterialGraphEmitter
         }
 
         SplitSharedSamples(properties);
+        RestoreUtilityFunctions(properties, roots);
         Prune(roots, properties);
         AddUnreferencedParameters();
         AddCookedParameters();
@@ -296,7 +300,7 @@ public sealed partial class MaterialGraphEmitter
                 return _f.Leaf(EngineCategory, component, 0, 0, "TranslatedWorldPosition");
             return null;
         }, _cleanMemo);
-        return _f.Rewrite(first, n =>
+        return Hoist(_f.Rewrite(first, n =>
         {
             if (!n.Is("add") || n.Args.Length != 2) return null;
             for (var i = 0; i < 2; i++)
@@ -307,7 +311,50 @@ public sealed partial class MaterialGraphEmitter
                     return _f.Leaf(EngineCategory, t.A, t.B, 0, "WorldPosition");
             }
             return null;
-        }, _positionMemo);
+        }, _positionMemo));
+    }
+
+    private readonly Dictionary<int, Sx> _hoistMemo = new();
+    private readonly Dictionary<int, HashSet<int>> _leafMemo = new();
+
+    /* The compiler moves a multiply by something the condition does not depend on into a branch whose
+     * other arm is 0: k * (c ? x : 0) becomes c ? k * x : 0, and lerp(a, 1, If(...)) leaves the If
+     * nowhere as a value of its own. Taking k back out puts the If, and a function call ending in one,
+     * back where a graph had it. */
+    private Sx Hoist(Sx x) => _f.Rewrite(x, n => n.Is("select") && n.Args.Length == 3 ? HoistSelect(n) : null, _hoistMemo);
+
+    private Sx? HoistSelect(Sx n)
+    {
+        var condition = n.Args[0];
+        var whenTrue = Hoist(n.Args[1]);
+        var whenFalse = Hoist(n.Args[2]);
+        for (var arm = 0; arm < 2; arm++)
+        {
+            var product = arm == 0 ? whenTrue : whenFalse;
+            var other = arm == 0 ? whenFalse : whenTrue;
+            if (!other.IsConst || other.Float != 0 || !product.Is("mul") || product.Args.Length != 2) continue;
+            var conditionLeaves = Leaves(condition);
+            for (var i = 0; i < 2; i++)
+            {
+                var factor = product.Args[i];
+                var rest = product.Args[1 - i];
+                var leaves = Leaves(factor);
+                if (leaves.Count == 0 || leaves.Overlaps(conditionLeaves) || !Leaves(rest).Overlaps(conditionLeaves)) continue;
+                var inner = arm == 0 ? _f.Select(condition, rest, other) : _f.Select(condition, other, rest);
+                return _f.Op("mul", factor, inner);
+            }
+        }
+        return whenTrue == n.Args[1] && whenFalse == n.Args[2] ? null : _f.Select(condition, whenTrue, whenFalse);
+    }
+
+    private HashSet<int> Leaves(Sx x)
+    {
+        if (_leafMemo.TryGetValue(x.Id, out var done)) return done;
+        var set = new HashSet<int>();
+        if (x.Kind is SxKind.Leaf or SxKind.Sample) set.Add(x.Id);
+        foreach (var a in x.Args) set.UnionWith(Leaves(a));
+        _leafMemo[x.Id] = set;
+        return set;
     }
 
     private static int? TranslatedWorldComponent(Sx div)
@@ -447,7 +494,11 @@ public sealed partial class MaterialGraphEmitter
         e.Inputs.Add(v.Node);
     }
 
-    private Value Out(Expression e, int output = 0, int components = 1) => new() { Node = e.Name, Output = output, Components = components };
+    private Value Out(Expression e, int output = 0, int components = 1)
+    {
+        _widths[(e.Name, output)] = components;
+        return new Value { Node = e.Name, Output = output, Components = components };
+    }
 
     private Value Keyed(string key, Func<Value> make)
     {
@@ -557,6 +608,11 @@ public sealed partial class MaterialGraphEmitter
 
     private Value Binary(string type, Value a, Value b, string pa = "A", string pb = "B")
     {
+        /* 1 - x is what a One Minus node compiles to, and the node a hand-made graph has for it */
+        if (type == "Subtract" && a.Exact == null && a.Output == 0 && _byName[a.Node] is { Type: "MaterialExpressionConstant" } one
+            && (float?) one.Properties["R"] == 1f)
+            return Unary("OneMinus", b);
+
         /* A wider output only goes in as it is against a scalar, which leaves the width alone */
         if (a.Exact != null && b.Components != 1) a = Strict(a);
         if (b.Exact != null && a.Components != 1) b = Strict(b);
@@ -569,7 +625,8 @@ public sealed partial class MaterialGraphEmitter
             {
                 Connect(e, pa, a);
                 Connect(e, pb, b);
-                return Out(e, 0, Math.Max(a.Components, b.Components));
+                /* A dot product is a scalar and a cross product three wide, whatever goes in */
+                return Out(e, 0, type switch { "DotProduct" => 1, "CrossProduct" => 3, _ => Math.Max(a.Components, b.Components) });
             }
 
             foreach (var (property, operand) in new[] { (pa, a), (pb, b) })
@@ -651,9 +708,10 @@ public sealed partial class MaterialGraphEmitter
         {
             case "add":
                 if (LerpOf(x) is { } lerp) return LerpNode(Scalar(lerp.A), Scalar(lerp.B), Scalar(lerp.T));
+                if (a[0].IsFloat(1) && a[1].Is("neg")) return Unary("OneMinus", Scalar(a[1].Args[0]));
+                if (a[1].IsFloat(1) && a[0].Is("neg")) return Unary("OneMinus", Scalar(a[0].Args[0]));
                 if (a[1].Is("neg")) return Binary("Subtract", S(0), Scalar(a[1].Args[0]));
                 if (a[0].Is("neg")) return Binary("Subtract", S(1), Scalar(a[0].Args[0]));
-                if (a[0].IsFloat(1) && a[1].Is("neg")) return Unary("OneMinus", Scalar(a[1].Args[0]));
                 return Binary("Add", S(0), S(1));
             case "mul": return Binary("Multiply", S(0), S(1));
             case "div": return Binary("Divide", S(0), S(1));
@@ -1867,7 +1925,7 @@ public sealed partial class MaterialGraphEmitter
         var x = 0;
         foreach (var column in columns)
         {
-            x -= NodeWidth(column) + 80;
+            x -= NodeWidth(column) + 40;
 
             /* Each node wants to sit level with what it feeds; then they are pushed apart, in that
              * order, until none overlap. The first column has nothing placed to the right of it and

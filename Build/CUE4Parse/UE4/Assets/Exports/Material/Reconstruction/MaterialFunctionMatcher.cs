@@ -167,7 +167,8 @@ public sealed class MaterialFunctionMatcher
         }
 
         if (p.IsLeaf(MaterialFunctionLibrary.SemanticCategory))
-            return _semantic(t) == p.Label;
+            /* A value can stand for more than one semantic, written apart with '|' */
+            return _semantic(t) is { } semantic && semantic.Split('|').Contains(p.Label);
 
         if (p.Kind == SxKind.Sample)
         {

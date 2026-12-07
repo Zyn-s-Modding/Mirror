@@ -517,6 +517,20 @@ public static class MaterialLegacy
             list[texture.TextureIndex] = expected;
         }
 
+        /* The rebuilt list can come out shorter than the one the shaders were compiled against, when 4.20
+         * held something in it that the cooked expressions no longer show. A slot past the end, or an
+         * empty one, then takes in order whatever texture the expressions hold that no other slot reads. */
+        var indices = resource.Textures2D.Concat(resource.TexturesCube).Concat(resource.TexturesVolume)
+            .Select(t => t.TextureIndex).Where(i => i >= 0).Distinct().OrderBy(i => i).ToList();
+        var leftover = new Queue<FPackageIndex>(list.Where((t, i) => !t.IsNull && !indices.Contains(i)));
+        foreach (var index in indices)
+        {
+            if (index < list.Count && !list[index].IsNull) continue;
+            if (leftover.Count == 0) break;
+            while (list.Count <= index) list.Add(new FPackageIndex());
+            list[index] = leftover.Dequeue();
+        }
+
         return list.ToArray();
     }
 }

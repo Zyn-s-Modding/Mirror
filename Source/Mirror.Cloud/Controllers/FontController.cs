@@ -56,6 +56,25 @@ public partial class CloudApiController
             {
                 typeface = payload;
             }
+
+            /* A face held inside another asset, a composite font's own, is cooked under the package's
+             * name with a number and the face's name after it: NormalFont_0_Default.ufont */
+            if (typeface is null)
+            {
+                var package = path.Contains('/') ? path[(path.LastIndexOf('/') + 1)..] : path;
+                var prefix = string.IsNullOrEmpty(folder) ? $"{package}_" : $"{folder}/{package}_";
+                var suffix = $"_{fontFace.Name}.ufont";
+
+                var held = profile.Provider.Files.Keys
+                    .Where(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && file.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(file => file, StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault();
+
+                if (held is not null && profile.Provider.TrySaveAsset(held, out var heldPayload) && heldPayload.Length > 0)
+                {
+                    typeface = heldPayload;
+                }
+            }
         }
 
         if (typeface is null || typeface.Length == 0)

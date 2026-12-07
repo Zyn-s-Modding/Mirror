@@ -34,8 +34,12 @@ public sealed partial class MaterialGraphEmitter
     private Dictionary<string, int> ListedFunctions()
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        if (CachedData(_material) is not { } cachedData) return counts;
-        if (!cachedData.TryGetValue(out FStructFallback[] infos, "FunctionInfos")) return counts;
+        FStructFallback[]? infos = null;
+        if (CachedData(_material) is { } cachedData) cachedData.TryGetValue(out infos, "FunctionInfos");
+        /* Before 4.25 there is no cached expression data. The material itself lists every function it
+         * depends on, nested ones too, once per call: the same list the cached data has later. */
+        if (infos == null && BaseMaterial(_material) is { } legacy) legacy.TryGetValue(out infos, "MaterialFunctionInfos");
+        if (infos == null) return counts;
         foreach (var info in infos)
         {
             if (!info.TryGetValue(out FPackageIndex function, "Function") || function.ResolvedObject?.GetPathName() is not { } path) continue;
@@ -49,7 +53,9 @@ public sealed partial class MaterialGraphEmitter
     {
         if (_functions == null) return;
         var listed = ListedFunctions();
-        var paths = listed.Keys.Where(_functions.Covers).ToList();
+        /* The engine's functions come from its own content; the game's own, which the cook stripped,
+         * only when they were reversed from their callers */
+        var paths = listed.Keys.Where(p => _functions.Covers(p) || _gameFunctions?.ContainsKey(p) == true).ToList();
         if (paths.Count == 0) return;
 
         var nodes = new List<Sx>();
@@ -69,7 +75,10 @@ public sealed partial class MaterialGraphEmitter
             var matcher = new MaterialFunctionMatcher(_functions.Factory, Expand, Semantic);
             foreach (var path in paths)
             {
-                foreach (var pattern in _functions.Patterns(path))
+                var patterns = _gameFunctions != null && _gameFunctions.TryGetValue(path, out var reversed)
+                    ? _functions.PatternsFor(reversed)
+                    : _functions.Patterns(path);
+                foreach (var pattern in patterns)
                 {
                     for (var o = 0; o < pattern.Outputs.Length; o++)
                     {
@@ -77,7 +86,7 @@ public sealed partial class MaterialGraphEmitter
                         for (var l = 0; l < lanes.Length; l++)
                         {
                             var p = lanes[l];
-                            if (p.Kind is not (SxKind.Op or SxKind.Sample) || pattern.LaneOps[o][l] < MinimumLaneOps) continue;
+                            if (p.Kind is not (SxKind.Op or SxKind.Sample) || pattern.LaneOps[o][l] < MinimumOps(path, MinimumLaneOps)) continue;
                             foreach (var t in nodes)
                             {
                                 var e = Expand(t);
@@ -98,7 +107,9 @@ public sealed partial class MaterialGraphEmitter
         var best = candidates.GroupBy(c => c.Root.Id).Select(g => g.OrderByDescending(c => c.Ops).ThenBy(c => c.Pattern.Variant).First());
         foreach (var c in best.OrderByDescending(c => c.Ops))
         {
-            var call = _calls.FirstOrDefault(k => k.Pattern == c.Pattern && k.Binding.CompatibleWith(c.Binding)
+            /* A lane that reads the same in two variants of one function (one with an input held at its
+             * default, one without) belongs to the same call whichever of them it was found with */
+            var call = _calls.FirstOrDefault(k => SameLane(k.Pattern, c.Pattern, c.Output, c.Lane) && k.Binding.CompatibleWith(c.Binding)
                 && (!k.Outputs.TryGetValue(c.Output, out var used) || !used.ContainsKey(c.Lane) || used[c.Lane] == c.Root));
             if (call == null)
             {
@@ -115,7 +126,7 @@ public sealed partial class MaterialGraphEmitter
         foreach (var group in _calls.GroupBy(c => c.Pattern.Graph.Path, StringComparer.OrdinalIgnoreCase))
         {
             var limit = listed.TryGetValue(group.Key, out var count) ? count : 0;
-            kept.AddRange(group.Where(c => Score(c) >= MinimumCallOps).OrderByDescending(Score).Take(limit));
+            kept.AddRange(group.Where(c => Score(c) >= MinimumOps(group.Key, MinimumCallOps)).OrderByDescending(Score).Take(limit));
         }
         _calls.RemoveAll(c => !kept.Contains(c));
         foreach (var call in _calls)
@@ -123,6 +134,15 @@ public sealed partial class MaterialGraphEmitter
                 foreach (var (lane, root) in lanes)
                     _callRoots[root.Id] = (call, output, lane);
     }
+
+    private static bool SameLane(FunctionPattern a, FunctionPattern b, int output, int lane) => a == b
+        || a.Graph == b.Graph && a.StaticValues.SequenceEqual(b.StaticValues)
+        && output < a.Outputs.Length && a.Outputs[output] is { } lanes && lane < lanes.Length && lanes[lane] == b.Outputs[output]![lane];
+
+    /* A game function reversed from its callers is one the material is known to call, and was cut out
+     * of graphs like this one, so even a single multiply of it is taken. The engine's are held to more,
+     * as a small one would otherwise be found in any arithmetic that happens to look like it. */
+    private int MinimumOps(string path, int engine) => _gameFunctions?.ContainsKey(path) == true ? 1 : engine;
 
     private bool IsVirtualSample(Sx sample)
     {
@@ -141,16 +161,30 @@ public sealed partial class MaterialGraphEmitter
                 if (dot < 0 || !label.StartsWith("TEXCOORD") || !int.TryParse(label[8..dot], out var reg)) return null;
                 var c = "xyzw".IndexOf(label[dot + 1]);
                 if (reg == 11 && c is >= 0 and < 3) return $"vnormal.{c}";
+                /* A 4.20 post-process pass's coordinates are the viewport UV, so Screen Position reads
+                 * the same register there as Texture Coordinate 0 does */
+                if (reg == 0 && c is 0 or 1 && _pins.IsLegacy && IsPostProcessDomain) return $"uv0.{c}|screen.{c}";
                 if (reg < 8 && c >= 0) return $"uv{reg * 2 + c / 2}.{c % 2}";
                 return null;
             }
             case SxKind.Leaf when t.Op == EngineCategory && t.Label is "WorldPosition" or "TranslatedWorldPosition":
                 return $"wpos{(t.Label == "WorldPosition" ? 0 : 2) + t.B}.{t.A}";
+            case SxKind.Leaf when t.Op == EngineCategory && t.Label == "ViewportUV":
+                return $"screen.{t.A}";
             case SxKind.Leaf when t.Op == MaterialShaderBinder.ViewCategory:
-                return t.Label switch { "View.GameTime" => "time", "View.RealTime" => "realtime", _ => null };
+                return t.Label switch
+                {
+                    "View.GameTime" => "time",
+                    "View.RealTime" => "realtime",
+                    "View.ViewSizeAndInvSize.x" => "viewsize.0",
+                    "View.ViewSizeAndInvSize.y" => "viewsize.1",
+                    _ => null
+                };
         }
         return null;
     }
+
+    private bool IsPostProcessDomain => BaseMaterial(_material)?.GetOrDefault<FName>("MaterialDomain").Text.Contains("PostProcess") == true;
 
     private Sx Expand(Sx t)
     {
@@ -332,7 +366,7 @@ public sealed partial class MaterialGraphEmitter
 
         if (parts.All(p => p is not float))
         {
-            if (pattern.DefaultSemantics[input] is { } semantics && Enumerable.Range(0, lanes).All(l => parts[l] is not Sx s || Semantic(s) is { } label && label == semantics[l]))
+            if (pattern.DefaultSemantics[input] is { } semantics && Enumerable.Range(0, lanes).All(l => parts[l] is not Sx s || Semantic(s) is { } label && label.Split('|').Contains(semantics[l])))
                 return null;
 
             var bound = Enumerable.Range(0, lanes).Where(l => parts[l] is Sx).Select(l => (Lane: l, Value: Scalar((Sx) parts[l]!))).ToList();

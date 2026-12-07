@@ -87,7 +87,25 @@ public sealed class MaterialFunctionLibrary
     {
         var dot = path.LastIndexOf('.');
         var slash = path.LastIndexOf('/');
-        return dot > slash ? path[..dot] : path;
+        path = dot > slash ? path[..dot] : path;
+        return MountedPath(path);
+    }
+
+    /* A legacy package resolves an import to the file it lives in (Engine/Content/Functions/...,
+     * Engine/Plugins/.../Water/Content/...) rather than to the mount point the engine names it by
+     * (/Engine/Functions/..., /Water/...). The library and the emitted references use the mount. */
+    public static string MountedPath(string path)
+    {
+        if (path.StartsWith('/')) return path;
+        var content = path.IndexOf("/Content/", StringComparison.OrdinalIgnoreCase);
+        if (content < 0) return path;
+        var root = path[..content];
+        var rest = path[(content + "/Content/".Length)..];
+        /* The project's own content is /Game, a plugin's is named for the plugin */
+        var mount = root.Equals("Engine", StringComparison.OrdinalIgnoreCase) ? "Engine"
+            : !root.Contains('/') ? "Game"
+            : root[(root.LastIndexOf('/') + 1)..];
+        return "/" + mount + "/" + rest;
     }
 
     public MaterialFunctionGraph? Graph(string path)
@@ -131,24 +149,56 @@ public sealed class MaterialFunctionLibrary
         lock (Sync)
         {
             if (_patterns.TryGetValue(path, out var cached)) return cached;
-            var list = new List<FunctionPattern>();
-            if (Graph(path) is { } graph)
-            {
-                var lanes = graph.Inputs.Select((_, i) => Lanes(graph.InputType(i))).ToArray();
-                var statics = Enumerable.Range(0, lanes.Length).Where(i => lanes[i] == StaticInput).ToArray();
-                if (statics.Length <= 3)
-                {
-                    for (var variant = 0; variant < 1 << statics.Length; variant++)
-                    {
-                        var values = new bool[lanes.Length];
-                        for (var s = 0; s < statics.Length; s++) values[statics[s]] = (variant >> s & 1) != 0;
-                        list.Add(Build(graph, lanes, values, variant));
-                    }
-                }
-            }
+            var list = Graph(path) is { } graph ? BuildPatterns(graph) : [];
             _patterns[path] = list;
             return list;
         }
+    }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<MaterialFunctionGraph, List<FunctionPattern>> _graphPatterns = new();
+
+    /* For a graph the library did not load itself: a game function reversed from its callers */
+    public IReadOnlyList<FunctionPattern> PatternsFor(MaterialFunctionGraph graph)
+    {
+        lock (Sync)
+        {
+            if (_graphPatterns.TryGetValue(graph, out var cached)) return cached;
+            var list = BuildPatterns(graph);
+            _graphPatterns.Add(graph, list);
+            return list;
+        }
+    }
+
+    private List<FunctionPattern> BuildPatterns(MaterialFunctionGraph graph)
+    {
+        var list = new List<FunctionPattern>();
+        var lanes = graph.Inputs.Select((_, i) => Lanes(graph.InputType(i))).ToArray();
+        var statics = Enumerable.Range(0, lanes.Length).Where(i => lanes[i] == StaticInput).ToArray();
+        if (statics.Length > 3) return list;
+        for (var variant = 0; variant < 1 << statics.Length; variant++)
+        {
+            var values = new bool[lanes.Length];
+            for (var s = 0; s < statics.Length; s++) values[statics[s]] = (variant >> s & 1) != 0;
+            list.Add(Build(graph, lanes, values, variant, false));
+        }
+
+        /* A call that leaves an input at its default has that value folded in by the shader compiler,
+         * so 512 / 512 is gone from the code and the wildcard standing for it has nothing to match.
+         * Each variant is tried again with such inputs held at their defaults; a call found that way
+         * leaves them unconnected. Ranked after the open ones, which bind more. */
+        if (Enumerable.Range(0, lanes.Length).Any(i => FoldedDefault(graph, i, lanes[i]) != null))
+            for (var variant = 0; variant < 1 << statics.Length; variant++)
+                list.Add(Build(graph, lanes, list[variant].StaticValues, (1 << statics.Length) + variant, true));
+
+        /* What an If computes, arithmetic on its result with constants is spread by the compiler over
+         * its branches, where it folds: 1 - (c ? x : 1) is compiled as c ? 1 - x : 0, and a negation
+         * goes onto the operand it modifies. A pattern whose outputs read differently in that form is
+         * tried in it as well. */
+        var built = list.Count;
+        for (var i = 0; i < built; i++)
+            if (Distributed(list[i], built + i) is { } spread)
+                list.Add(spread);
+        return list;
     }
 
     public static int Lanes(string inputType) => inputType switch
@@ -162,11 +212,26 @@ public sealed class MaterialFunctionLibrary
         _ => UnsupportedInput
     };
 
-    private FunctionPattern Build(MaterialFunctionGraph graph, int[] lanes, bool[] statics, int variant)
+    /* The constant an input takes when nothing is connected to it, where that is a plain value */
+    private Sx[]? FoldedDefault(MaterialFunctionGraph graph, int input, int lanes)
+    {
+        var properties = graph.Properties[graph.Inputs[input]];
+        if (lanes <= 0 || (bool?) properties["bUsePreviewValueAsDefault"] != true || properties["Preview"]?["Expression"] is JObject) return null;
+        var preview = properties["PreviewValue"] as JObject;
+        var values = new[] { (float?) preview?["X"] ?? 0, (float?) preview?["Y"] ?? 0, (float?) preview?["Z"] ?? 0, (float?) preview?["W"] ?? 0 };
+        return values.Take(lanes).Select(Factory.Float).ToArray();
+    }
+
+    private FunctionPattern Build(MaterialFunctionGraph graph, int[] lanes, bool[] statics, int variant, bool folded)
     {
         var top = new Frame(graph, null);
         for (var i = 0; i < graph.Inputs.Count; i++)
         {
+            if (folded && FoldedDefault(graph, i, lanes[i]) is { } constant)
+            {
+                top.Inputs[graph.Inputs[i]] = new PValue(constant);
+                continue;
+            }
             var value = lanes[i] switch
             {
                 > 0 => new PValue(Enumerable.Range(0, lanes[i]).Select(l => Factory.Leaf(WildcardCategory, i, l)).ToArray()),
@@ -213,6 +278,57 @@ public sealed class MaterialFunctionLibrary
 
         for (var o = 0; o < laneOps.Length; o++) laneOps[o] ??= [];
         return new FunctionPattern { Graph = graph, InputLanes = lanes, StaticValues = statics, Outputs = outputs, OutputOps = ops, LaneOps = laneOps, DefaultSemantics = defaults, Variant = variant };
+    }
+
+    private FunctionPattern? Distributed(FunctionPattern pattern, int variant)
+    {
+        var memo = new Dictionary<int, Sx>();
+        var changed = false;
+        var outputs = pattern.Outputs.Select(lanes => lanes?.Select(l =>
+        {
+            var spread = Factory.Rewrite(l, Spread, memo);
+            changed |= spread != l;
+            return spread;
+        }).ToArray()).ToArray();
+        if (!changed) return null;
+        var laneOps = outputs.Select(lanes => lanes?.Select(CountOps).ToArray() ?? []).ToArray();
+        return new FunctionPattern
+        {
+            Graph = pattern.Graph, InputLanes = pattern.InputLanes, StaticValues = pattern.StaticValues, Outputs = outputs,
+            OutputOps = laneOps.Select(o => o.Length == 0 ? 0 : o.Max()).ToArray(), LaneOps = laneOps,
+            DefaultSemantics = pattern.DefaultSemantics, Variant = variant
+        };
+    }
+
+    /* neg, and add or mul with a constant, taken into a select that has a constant arm; and a negation
+     * of a quotient or of a product with a constant put on its variable operand, where the compiler
+     * keeps it as a source modifier: -(x / r) is compiled as (1 / r) * -x */
+    private Sx? Spread(Sx n)
+    {
+        if (n.Kind != SxKind.Op) return null;
+        if (n.Op == "neg" && n.Args[0].Is("div") && !n.Args[0].Args[0].IsConst)
+            return Factory.Op("div", Factory.Op("neg", n.Args[0].Args[0]), n.Args[0].Args[1]);
+        if (n.Op == "neg" && n.Args[0].Is("mul") && n.Args[0].Args.Length == 2)
+            for (var i = 0; i < 2; i++)
+                if (n.Args[0].Args[1 - i].IsConst && !n.Args[0].Args[i].IsConst)
+                    return Factory.Op("mul", Factory.Op("neg", n.Args[0].Args[i]), n.Args[0].Args[1 - i]);
+        if (n.Op == "neg" && Spreadable(n.Args[0]) is { } s0)
+            return Factory.Select(s0.Args[0], Factory.Op("neg", s0.Args[1]), Factory.Op("neg", s0.Args[2]));
+        if (n.Op is "add" or "mul" && n.Args.Length == 2)
+            for (var i = 0; i < 2; i++)
+                if (n.Args[1 - i].IsConst && Spreadable(n.Args[i]) is { } select)
+                {
+                    var k = n.Args[1 - i];
+                    return Factory.Select(select.Args[0], Factory.Op(n.Op, select.Args[1], k), Factory.Op(n.Op, select.Args[2], k));
+                }
+        return null;
+    }
+
+    private Sx? Spreadable(Sx x)
+    {
+        /* Spread the inner ones first so a nested If folds at every level */
+        var spread = Factory.Rewrite(x, Spread);
+        return spread.Is("select") && spread.Args.Length == 3 && (spread.Args[1].IsConst || spread.Args[2].IsConst || Spreadable(spread.Args[1]) != null || Spreadable(spread.Args[2]) != null) ? spread : null;
     }
 
     private static int CountOps(Sx root)
@@ -266,10 +382,13 @@ public sealed class MaterialFunctionLibrary
         if (name == null || !frame.Graph.Properties.ContainsKey(name)) return null;
         var output = (int?) input!["OutputIndex"] ?? 0;
         var value = Evaluate(frame, name, output);
-        if (((int?) input["Mask"] ?? 0) != 0 && value.Lanes.Length > 0)
+        var flags = new[] { "MaskR", "MaskG", "MaskB", "MaskA" };
+        /* Mask and its channels are 0 or 1. An editor package of an older engine can read with other
+         * values there, a mask that selects nothing, which is not a mask at all */
+        var channels = flags.Select(f => (int?) input[f] ?? 0).ToArray();
+        if (((int?) input["Mask"] ?? 0) == 1 && channels.All(c => c is 0 or 1) && channels.Any(c => c == 1) && value.Lanes.Length > 0)
         {
             var selected = new List<Sx>();
-            var flags = new[] { "MaskR", "MaskG", "MaskB", "MaskA" };
             for (var c = 0; c < 4; c++)
                 if (((int?) input[flags[c]] ?? 0) != 0)
                 {
@@ -489,6 +608,33 @@ public sealed class MaterialFunctionLibrary
                 };
                 return new PValue(Enumerable.Range(0, 3).Select(c => f.Leaf(SemanticCategory, 0, 0, 0, $"wpos{mode}.{c}")).ToArray());
             }
+            case "If":
+            {
+                /* As 4.20 and later compile it: with an equals pin, abs(A - B) > threshold picks between
+                 * A >= B and the equals pin; without one, only A >= B is tested */
+                var a = Required(frame, p, "A");
+                var b = Lanes(frame, p, "B", "ConstB", 0);
+                if (a.Length != 1 || b.Length != 1) throw new UnsupportedNode("if width");
+                var greater = Required(frame, p, "AGreaterThanB");
+                var less = Required(frame, p, "ALessThanB");
+                var equal = Input(frame, p, "AEqualsB")?.Lanes;
+                if (equal is { Length: 0 }) throw new UnsupportedNode("if equals");
+                var count = Math.Max(greater.Length, Math.Max(less.Length, equal?.Length ?? 1));
+                greater = Broadcast(greater, count);
+                less = Broadcast(less, count);
+                var ge = f.Op("ge", a[0], b[0]);
+                if (equal == null) return new PValue(Enumerable.Range(0, count).Select(i => f.Select(ge, greater[i], less[i])).ToArray());
+                equal = Broadcast(equal, count);
+                var threshold = (float?) p["EqualsThreshold"] ?? 0.00001f;
+                var apart = f.Op("lt", f.Float(threshold), f.Op("abs", f.Op("add", a[0], f.Op("neg", b[0]))));
+                return new PValue(Enumerable.Range(0, count).Select(i => f.Select(apart, f.Select(ge, greater[i], less[i]), equal[i])).ToArray());
+            }
+            case "ViewSize":
+                return new PValue([f.Leaf(SemanticCategory, 0, 0, 0, "viewsize.0"), f.Leaf(SemanticCategory, 0, 0, 0, "viewsize.1")]);
+            case "ScreenPosition":
+                /* Its first output, the viewport UV; the pixel position after it is not taken */
+                if (output != 0) throw new UnsupportedNode("pixel position");
+                return new PValue([f.Leaf(SemanticCategory, 0, 0, 0, "screen.0"), f.Leaf(SemanticCategory, 0, 0, 0, "screen.1")]);
             case "VertexNormalWS":
                 return new PValue(Enumerable.Range(0, 3).Select(c => f.Leaf(SemanticCategory, 0, 0, 0, $"vnormal.{c}")).ToArray());
             case "Time":
