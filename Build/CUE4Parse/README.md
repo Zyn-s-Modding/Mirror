@@ -34,11 +34,13 @@ of its own for keeps the layout that entry gives it (`UE4/Versions/UnversionedLa
 | `UE4/Assets/Exports/SkeletalMesh/USkeletalMesh.cs` | The same mobile minimum LOD check for skeletal meshes, and LODs with or without the half-edge buffer: whichever ends the mesh where the export ends. |
 | `UE4/Assets/Exports/SkeletalMesh/FStaticLODModel.cs` | Lets the skeletal mesh say whether the half-edge buffer is there. |
 | `UE4/Assets/Exports/MobileMinLod.cs` (added) | Tells from the data whether a mesh's render data starts with a mobile minimum LOD. |
+| `UE4/Assets/Exports/Nanite/FCluster.cs` | Nanite vertices in byte streams can come with precision and gap UV ranges (32 bytes a texture coordinate, its bits in the cluster) or packed float ones (8 bytes): the precision ones when they run up to the next cluster's ranges and their bits end the byte streams where the next cluster's start. |
 
 ## Other changes
 
 | File | Why |
 | --- | --- |
+| `UE4/Assets/Exports/Nanite/FNaniteVertex.cs` | Unpacks a texture coordinate from precision and gap UV ranges in integers as the shader does, so a gap written with a length of -1 takes 1 off instead of adding 2^32. |
 | `UE4/Objects/ControlRig/RigHierarchyElements.cs` | Reads control settings and parent constraints in the order rigs saved after the topology/data split write them (ControlRig `RigHierarchyTopology` on), so those rigs keep their bone parents. Control settings, offset and shape are public, and each parent constraint keeps its `ParentKey`. |
 | `UE4/Objects/RigVM/ERigVMOpCode.cs` | Adds the `ExecuteCallable` op. |
 | `UE4/Objects/RigVM/FRigVMByteCode.cs` | Reads `ExecuteCallable`, and callable names as FNames from `NativizedFunctionAsCallables` on. |

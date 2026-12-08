@@ -290,12 +290,22 @@ public partial class AssetBrowserViewModel : ViewModelBase
         if (CurrentFolder?.Parent is { } parent) Navigate(parent);
     }
 
-    /* A folder is gone into. An asset is only ever sent on purpose, since sending one writes over
-     * whatever the project has at its path. */
+    /* A folder is gone into, and an asset opened in a window of its own to look through. An asset
+     * is only ever sent on purpose, since sending one writes over whatever the project has at its
+     * path, so opening it never does. */
     [RelayCommand]
     public void Open(AssetEntry? entry)
     {
-        if (entry is { IsFolder: true }) Navigate(entry.Folder);
+        switch (entry)
+        {
+            case { IsFolder: true }:
+                Navigate(entry.Folder);
+                break;
+
+            case { IsAsset: true } when Index is { } index:
+                Windows.AssetViewerWindow.Open(index.Provider, entry.Path);
+                break;
+        }
     }
 
     partial void OnSearchTextChanged(string oldValue, string newValue)
