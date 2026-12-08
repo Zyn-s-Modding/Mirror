@@ -19,6 +19,7 @@ using CUE4Parse.UE4.AssetRegistry;
 using CUE4Parse.UE4.AssetRegistry.Objects;
 using CUE4Parse.UE4.Objects.Core.Misc;
 using CUE4Parse.UE4.Objects.Core.Serialization;
+using CUE4Parse.UE4.Shaders.Dxbc;
 using CUE4Parse.UE4.Versions;
 using CUE4Parse.UE4.VirtualFileSystem;
 
@@ -333,6 +334,11 @@ public class Profile : BaseProfileDisplay
         
         Provider.ReadScriptData = true;
         Provider.ReadShaderMaps = true;
+        if (ArchiveDirectory.Length != 0 && UniformLayoutDump.Discover(ArchiveDirectory) is { } layouts)
+        {
+            UniformLayoutDump.Register(Provider, UniformLayoutDump.Load(layouts));
+            Log.Information($"Reading {Name}'s shader maps with the uniform buffer layouts in {layouts}");
+        }
         Provider.ReadNaniteData = true;
 
         if (onDemandPlugin != null)

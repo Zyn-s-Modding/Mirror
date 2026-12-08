@@ -120,9 +120,9 @@ public sealed partial class MaterialGraphEmitter
         var pinLanes = new (string Pin, int Lanes)[] { ("BaseColor", 3), ("Metallic", 1), ("Specular", 1), ("Roughness", 1), ("EmissiveColor", 3), ("Opacity", 1), ("Normal", 3), ("AmbientOcclusion", 1), ("WorldPositionOffset", 3), ("SubsurfaceColor", 3), ("ClearCoat", 1), ("ClearCoatRoughness", 1), ("DualBlendTransmittance", 3), ("Refraction", 1) };
         var matchRoots = pinLanes.Where(p => _pins.Pins.ContainsKey(p.Pin)).SelectMany(p => _pins.Pins[p.Pin].Take(p.Lanes).Select(Clean)).ToList();
         if (_pins.OpacityMaskCondition is { } condition && OpacityMaskFrom(Clean(condition)) is { } maskRoot) matchRoots.Add(maskRoot);
-        FindFunctionCalls(matchRoots);
         FindNoise(matchRoots);
         FindNativeExpressions(matchRoots);
+        FindFunctionCalls(matchRoots);
 
         Pin("BaseColor", "BaseColor", 3);
         Pin("Metallic", "Metallic", 1);
@@ -1120,7 +1120,7 @@ public sealed partial class MaterialGraphEmitter
         }
         /* Integer members travel as their bits, the way the integer operations read them */
         var name = label.StartsWith("View.") ? label[5..].Split('.', '[')[0] : "";
-        if (ViewUniformLayout57.Members.FirstOrDefault(m => m.Name == name) is { Kind: 'i' or 'u' })
+        if (_pins.Profile.IsIntegerViewMember(name))
             return Custom($"return asfloat({label});", label, 1);
         return Custom($"return {label};", label, 1);
     }
@@ -1236,6 +1236,8 @@ public sealed partial class MaterialGraphEmitter
             }
             case PreshaderOperation op:
                 return PreshaderOp(op);
+            case PreshaderViewValue view:
+                return View(_pins.Factory.Leaf(MaterialShaderBinder.ViewCategory, 0, 0, 0, view.Label));
             case PreshaderTextureProperty texture:
             {
                 var e = Create("TextureProperty");
@@ -1742,6 +1744,7 @@ public sealed partial class MaterialGraphEmitter
         var n = lanes.Length;
         if (lanes.All(l => l.IsConst)) return ConstantVector(lanes.Select(l => l.Float).ToArray());
         if (lanes.All(l => l == lanes[0])) return Scalar(lanes[0]);
+        if (lanes.Any(l => _nativeRoots.ContainsKey(l.Id))) return NativeLanes(lanes) ?? Append(lanes.Select(Scalar).ToArray());
         if (Normalized(lanes) is { } normalized) return Unary("Normalize", Lanes(normalized), "VectorInput");
         if (n == 2 && Rotation(lanes[0], lanes[1]) is { } rotator) return rotator;
         if (n == 2 && Panning(lanes) is { } panner) return panner;

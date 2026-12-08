@@ -17,7 +17,19 @@ namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
  * the View buffer has 4.20's layout, and the material's texture list is not saved and is rebuilt. */
 public static class MaterialLegacy
 {
-    public static readonly UniformLayout ViewLayout = ViewUniformLayout420.Layout;
+    private static readonly ConditionalWeakTable<UniformLayoutDump, Dictionary<string, EngineShaderProfile>> DumpedProfiles = new();
+
+    public static EngineShaderProfile ProfileFor(LegacyMaterialResource resource, UniformLayoutDump? dump = null)
+    {
+        var nearest = resource.Format.Nearest == LegacyShaderMapFormat.UE416 ? EngineShaderProfile.UE416 : EngineShaderProfile.UE420;
+        if (dump == null) return nearest;
+        var profiles = DumpedProfiles.GetOrCreateValue(dump);
+        lock (profiles)
+        {
+            if (!profiles.TryGetValue(nearest.Name, out var profile)) profiles[nearest.Name] = profile = nearest.WithLayouts(dump);
+            return profile;
+        }
+    }
 
     public static LegacyMaterialResource? FindResource(UMaterialInterface material)
     {
@@ -35,6 +47,8 @@ public static class MaterialLegacy
     {
         if (FindResource(material) is not { } resource) return null;
 
+        var dump = UniformLayoutDump.For(material.Owner?.Provider);
+        var profile = ProfileFor(resource, dump);
         var set = CreateExpressionSet(resource);
         var hasUniforms = resource.Vectors.Length + resource.Scalars.Length > 0;
 
@@ -50,12 +64,12 @@ public static class MaterialLegacy
 
             var shader = DxbcShader.TryParse(code);
             if (shader == null || !shader.IsPixelShader || shader.IsDxil) continue;
-            if (shader.FindUniformBuffer("Material") < 0 && hasUniforms) continue;
-
             candidates.Add((i, shader, DxbcProgram.Decode(shader.Program), source));
         }
 
         if (candidates.Count == 0) return null;
+        if (hasUniforms && candidates.Any(c => c.Shader.FindUniformBuffer("Material") >= 0))
+            candidates.RemoveAll(c => c.Shader.FindUniformBuffer("Material") < 0);
 
         /* 4.20's passes have no pass uniform buffer to tell them apart by, so the base pass is told by its
          * shader type */
@@ -75,21 +89,24 @@ public static class MaterialLegacy
         var chosen = candidates
             .OrderByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
             .ThenBy(c => c.Source.VertexFactory == "FLocalVertexFactory" ? 0 : 1)
-            .ThenBy(c => c.Source.Type == "TBasePassPSFPrecomputedVolumetricLightmapLightingPolicy" ? 0 : 1)
+            .ThenBy(c => profile.BasePassRank(c.Source.Type))
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
 
-        var pins = MaterialShaderAnalyzer.AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Source.VertexFactory, ViewLayout, legacy: true, PassUniformLayouts420.Layouts, postProcess: IsPostProcessPass(chosen.Source));
+        var pins = MaterialShaderAnalyzer.AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Source.VertexFactory, profile, postProcess: IsPostProcessPass(chosen.Source), looseTextures: chosen.Source.LooseTextures);
         pins.BufferMap = resource.BuildBufferMap();
         pins.ReferencedTextures = RebuildTextureReferences(material, resource);
-        pins.Warnings.Add($"read from a UE 4.20 shader map ({chosen.Source.Type}, {chosen.Source.VertexFactory})");
+        pins.Warnings.Add($"read from a UE {profile.Name} shader map ({chosen.Source.Type}, {chosen.Source.VertexFactory})");
+        if (dump != null) pins.Warnings.Add($"uniform buffer layouts taken from the game's {UniformLayoutDump.FileName}");
+        if (!resource.Format.IsKnown) pins.Warnings.Add($"shader map layout detected as {resource.Format.Describe()}");
+        if (chosen.Source.LooseTextureLayout is { Length: > 0 } layout && layout != LegacyShader.DefaultLooseTextureLayout) pins.Warnings.Add($"shader record layout detected as {layout}");
 
         /* Refraction is drawn by a pass of its own, which the base pass knows nothing of */
         if (UsesDistortion(material) && FindDistortionShader(resource, chosen.Source) is { } distortion)
-            MaterialShaderAnalyzer.AnalyzeDistortion(pins, distortion.Shader, distortion.Program, ViewLayout, PassUniformLayouts420.Layouts);
+            MaterialShaderAnalyzer.AnalyzeDistortion(pins, distortion.Shader, distortion.Program, distortion.Source.LooseTextures);
 
         if (FindVertexShader(resource, chosen.Source) is { } vertex)
-            MaterialShaderAnalyzer.AnalyzeVertexShader(pins, vertex.Shader, vertex.Program, ViewLayout, PassUniformLayouts420.Layouts, VertexFetch);
+            MaterialShaderAnalyzer.AnalyzeVertexShader(pins, vertex.Shader, vertex.Program);
         return pins;
     }
 
@@ -281,6 +298,8 @@ public static class MaterialLegacy
         "View.SkyLightColor",
         "PrecomputedLightingBuffer",
         "TranslucentBasePass.TranslucencyLightingVolume",
+        "TranslucentBasePass.SSR.",
+        "TranslucentBasePass.Shared.Fog.",
         "TranslucentBasePass.Shared.Forward",
         "TranslucentBasePass.Shared.Reflection.",
         "OpaqueBasePass.Shared.Forward",
@@ -343,6 +362,8 @@ public static class MaterialLegacy
 
         /* EncodeIndirectIrradiance: log2(L + 1/256) / 16 + 0.5 */
         var log = Find(encoded, n => n.Is("log"));
+        if (log == null && !Reads(x, IsLighting))
+            return StripMultiBounce(x.Is("saturate") ? x.Args[0] : x);
         if (log == null || !log.Args[0].Is("add"))
         {
             warnings.Add("ambient occlusion not recovered: the GBuffer does not hold it in the form 4.20 encodes it");
@@ -410,13 +431,13 @@ public static class MaterialLegacy
     private static bool UsesDistortion(UMaterialInterface material)
         => MaterialGraphEmitter.BaseMaterial(material)?.GetOrDefault<bool>("bUsesDistortion") == true;
 
-    private static (DxbcShader Shader, DxbcProgram Program)? FindDistortionShader(LegacyMaterialResource resource, LegacyShader pixel)
+    private static (DxbcShader Shader, DxbcProgram Program, LegacyShader Source)? FindDistortionShader(LegacyMaterialResource resource, LegacyShader pixel)
     {
         foreach (var source in resource.Shaders)
         {
             if (!source.Type.StartsWith("TDistortionMeshPS", StringComparison.Ordinal) || source.VertexFactory != pixel.VertexFactory) continue;
             if (source.Code is not { } code || DxbcShader.TryParse(code) is not { IsPixelShader: true, IsDxil: false } shader) continue;
-            return (shader, DxbcProgram.Decode(shader.Program));
+            return (shader, DxbcProgram.Decode(shader.Program), source);
         }
         return null;
     }

@@ -68,7 +68,7 @@ public class UMaterialInstance : UMaterialInterface
                     Ar.Position = saved;
                 }
             }
-            else if (Ar is { Game: >= GAME_UE4_20 and < GAME_UE4_25, Owner.Provider.ReadShaderMaps: true })
+            else if (Ar is { Game: >= GAME_UE4_16 and < GAME_UE4_25, Owner.Provider.ReadShaderMaps: true })
             {
                 try
                 {

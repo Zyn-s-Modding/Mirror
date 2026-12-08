@@ -33,7 +33,8 @@ public sealed class MaterialPinSet
      * and its texture list (which it does not save) come with it */
     public Dictionary<int, (PreshaderNode Node, int Component)>? BufferMap;
     public FPackageIndex[]? ReferencedTextures;
-    public bool IsLegacy;
+    public EngineShaderProfile Profile = EngineShaderProfile.UE57;
+    public bool IsLegacy => Profile.IsLegacy;
 }
 
 public static class MaterialShaderAnalyzer
@@ -125,22 +126,24 @@ public static class MaterialShaderAnalyzer
 
     private static bool IsAuxiliaryPass(DxbcShader shader) => shader.UniformBufferNames.Any(n => AuxiliaryPassBuffers.Contains(n));
 
-    public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index, string vertexFactory = "", UniformLayout? viewLayout = null, bool legacy = false, IReadOnlyDictionary<string, UniformLayout>? passLayouts = null, bool postProcess = false)
+    public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index, string vertexFactory = "", EngineShaderProfile? profile = null, bool postProcess = false, IReadOnlyDictionary<int, string>? looseTextures = null)
     {
-        var binder = new MaterialShaderBinder(shader, set, viewLayout, passLayouts);
+        profile ??= EngineShaderProfile.UE57;
+        var binder = new MaterialShaderBinder(shader, set, profile.ViewLayout, profile.PassLayouts);
+        binder.LooseTextures = looseTextures;
         var executor = new DxbcSymbolicExecutor(shader, program, binder);
         var raw = executor.Run();
         var f = executor.F;
 
-        var result = new MaterialPinSet { Factory = f, Binder = binder, ExpressionSet = set, Shader = shader, ShaderIndex = index, Raw = raw, VertexFactory = vertexFactory, IsLegacy = legacy };
+        var result = new MaterialPinSet { Factory = f, Binder = binder, ExpressionSet = set, Shader = shader, ShaderIndex = index, Raw = raw, VertexFactory = vertexFactory, Profile = profile };
         result.Warnings.AddRange(raw.Warnings.Distinct());
 
         var memo = new Dictionary<int, Sx>();
-        Sx Clean(Sx x) => f.Rewrite(x, n => (postProcess ? MaterialLegacy.PostProcessIdiom(f, binder, n) : null) ?? (legacy ? MaterialLegacy.MaskedValue(f, n) : null) ?? EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vertexFactory) ?? PrimitiveUniform(f, n) ?? (legacy ? MaterialLegacy.EngineIdiom(f, n) : null), memo);
+        Sx Clean(Sx x) => f.Rewrite(x, n => (postProcess ? profile.PostProcessRewrite?.Invoke(f, binder, n) : null) ?? profile.PreRewrite?.Invoke(f, n) ?? EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vertexFactory) ?? PrimitiveUniform(f, n) ?? profile.PostRewrite?.Invoke(f, n), memo);
         var defaultMemo = new Dictionary<int, Sx>();
         var unlitMemo = new Dictionary<int, Sx>();
         Sx Resolve(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, false), defaultMemo);
-        Sx ResolveUnlit(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, true) ?? LightingSource(f, n) ?? (legacy ? MaterialLegacy.LightingSource(f, n) : null), unlitMemo);
+        Sx ResolveUnlit(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, true) ?? LightingSource(f, n) ?? profile.Lighting?.Invoke(f, n), unlitMemo);
 
         var anchored = raw.Outputs.ToDictionary(kv => kv.Key, kv => Clean(kv.Value));
         var outputs = anchored.ToDictionary(kv => kv.Key, kv => Resolve(kv.Value));
@@ -150,7 +153,7 @@ public static class MaterialShaderAnalyzer
         var targets = shader.Outputs.Where(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)).ToList();
         result.OutputCount = targets.Count;
         /* 4.20's base pass has no pass uniform buffer; its deferred shaders are told by writing the GBuffer */
-        result.IsDeferred = targets.Count >= 4 && (shader.UniformBufferNames.Contains("OpaqueBasePass") || legacy);
+        result.IsDeferred = profile.IsDeferred(shader, targets.Count);
 
         if (raw.DiscardConditions.Count > 0)
             result.OpacityMaskCondition = raw.DiscardConditions.Select(x => Resolve(Clean(x))).Aggregate((a, b) => f.Op("or", a, b));
@@ -164,7 +167,7 @@ public static class MaterialShaderAnalyzer
             result.Pins["Metallic"] = [StripSaturate(O(2, 0))];
             result.Pins["Specular"] = [StripSaturate(O(2, 1))];
             result.Pins["Roughness"] = [StripMinRoughness(StripSaturate(O(2, 2)))];
-            result.Pins["AmbientOcclusion"] = [legacy ? MaterialLegacy.AmbientOcclusion(f, O(3, 3), result.Warnings) : StripSaturate(StripAoBounce(O(3, 3)))];
+            result.Pins["AmbientOcclusion"] = [profile.AmbientOcclusion is { } ao ? ao(f, O(3, 3), result.Warnings) : StripSaturate(StripAoBounce(O(3, 3)))];
             Sx? Emissive(int c) => O(0, c) is { } e ? StripEmissive(f, ResolveUnlit(e)) : null;
             result.Pins["EmissiveColor"] = [Emissive(0), Emissive(1), Emissive(2)];
 
@@ -173,7 +176,7 @@ public static class MaterialShaderAnalyzer
             {
                 var decoded = n.Select(x => DecodeUnorm(f, x!)).ToArray();
                 var tangent = decoded.Select(Tangent).ToArray();
-                if (legacy) tangent = tangent.Select(x => MaterialLegacy.StripTwoSidedSign(f, x)).ToArray();
+                if (profile.NormalFixup is { } fixup) tangent = tangent.Select(x => fixup(f, x)).ToArray();
                 result.Pins["Normal"] = StripNormalize(tangent);
             }
 
@@ -184,8 +187,12 @@ public static class MaterialShaderAnalyzer
                 result.ShadingModel = encoded & 0xF;
             }
 
+            var gbuffer = 'D';
             for (var reg = 4; reg < targets.Count; reg++)
-                result.Pins[$"GBuffer{(char) ('A' + reg - 1)}"] = Enumerable.Range(0, 4).Select(c => O(reg, c) is { } g ? ResolveUnlit(g) : f.Float(0)).ToArray();
+            {
+                if (profile.SkipsVelocityTargets && Enumerable.Range(0, 4).Any(c => A(reg, c) is { } v && Reads(v, IsVelocityInput))) continue;
+                result.Pins[$"GBuffer{gbuffer++}"] = Enumerable.Range(0, 4).Select(c => O(reg, c) is { } g ? ResolveUnlit(g) : f.Float(0)).ToArray();
+            }
 
             if (result.Pins.TryGetValue("GBufferD", out var custom))
                 DecodeCustomData(f, result, custom);
@@ -230,6 +237,15 @@ public static class MaterialShaderAnalyzer
                     result.Pins["Normal"] = normal.Select(x => f.Rewrite(Resolve(x), n => TangentBasisIdentity(f, n, vertexFactory), tbnMemo)).ToArray();
                 }
             }
+            else if (color.All(c => c != null) && color.Any(c => ReadsLighting(c!)) && RecoverLitTranslucency(f, color.Select(c => Resolve(c!)).ToArray()) is { } lit)
+            {
+                result.IsLitTranslucent = true;
+                result.Pins["BaseColor"] = lit.BaseColor.Select(c => StripSaturate(c)!).ToArray();
+                result.Pins["Metallic"] = [StripSaturate(lit.Metallic)!];
+                if (lit.Specular != null) result.Pins["Specular"] = [StripSaturate(lit.Specular)!];
+                if (lit.Roughness != null) result.Pins["Roughness"] = [StripMinRoughness(StripSaturate(lit.Roughness))!];
+                color = lit.Emissive;
+            }
             else if (color.Any(c => c != null && ReadsLighting(c)))
                 result.Warnings.Add("lit translucency without material anchors: lighting removed, BaseColor not recovered");
             color = color.Select(c => c != null ? ResolveUnlit(c) : null).ToArray();
@@ -267,10 +283,12 @@ public static class MaterialShaderAnalyzer
      * where its Normal and Refraction are. The Normal is found by its NormalOverrideParameter anchor, as for lit
      * translucency. What is left of offset.x once the view normal, the engine's own values and the depth fade are
      * taken out is Refraction - 1, with the constants of the expression folded into the engine's. */
-    public static void AnalyzeDistortion(MaterialPinSet pins, DxbcShader shader, DxbcProgram program, UniformLayout? viewLayout = null, IReadOnlyDictionary<string, UniformLayout>? passLayouts = null)
+    public static void AnalyzeDistortion(MaterialPinSet pins, DxbcShader shader, DxbcProgram program, IReadOnlyDictionary<int, string>? looseTextures = null)
     {
         var f = pins.Factory;
-        var binder = new MaterialShaderBinder(shader, pins.ExpressionSet, viewLayout, passLayouts);
+        var profile = pins.Profile;
+        var binder = new MaterialShaderBinder(shader, pins.ExpressionSet, profile.ViewLayout, profile.PassLayouts);
+        binder.LooseTextures = looseTextures;
         var raw = new DxbcSymbolicExecutor(shader, program, binder, f).Run();
         if (raw.Output(0, 0) is not { } written)
         {
@@ -279,9 +297,8 @@ public static class MaterialShaderAnalyzer
         }
 
         var vf = pins.VertexFactory;
-        var legacy = pins.IsLegacy;
         var memo = new Dictionary<int, Sx>();
-        Sx Clean(Sx x) => f.Rewrite(x, n => (legacy ? MaterialLegacy.MaskedValue(f, n) : null) ?? EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vf) ?? PrimitiveUniform(f, n) ?? (legacy ? MaterialLegacy.EngineIdiom(f, n) : null), memo);
+        Sx Clean(Sx x) => f.Rewrite(x, n => profile.PreRewrite?.Invoke(f, n) ?? EngineIdiom(f, n) ?? VirtualSample(f, binder, n) ?? SpriteUniform(f, n, vf) ?? PrimitiveUniform(f, n) ?? profile.PostRewrite?.Invoke(f, n), memo);
         var resolveMemo = new Dictionary<int, Sx>();
         Sx Resolve(Sx x) => f.Rewrite(x, n => AnchorValue(f, n, false), resolveMemo);
 
@@ -347,14 +364,15 @@ public static class MaterialShaderAnalyzer
      * Inside the offset the engine's inputs are named for the emitter: the vertex's translated world position
      * (the material's world position is that less PreViewTranslation, which the emitter already folds), and
      * whatever the shader also hands the pixel shader, as the input it arrives as there. */
-    public static void AnalyzeVertexShader(MaterialPinSet pins, DxbcShader shader, DxbcProgram program, UniformLayout? viewLayout = null, IReadOnlyDictionary<string, UniformLayout>? passLayouts = null, Func<SxFactory, Sx, Sx?>? vertexInputs = null)
+    public static void AnalyzeVertexShader(MaterialPinSet pins, DxbcShader shader, DxbcProgram program)
     {
         /* A sprite's vertex is the particle's position plus its camera facing corner, which reads the same
          * as an offset would; there is no telling the two apart */
         if (SpriteFactories.Contains(pins.VertexFactory)) return;
 
         var f = pins.Factory;
-        var binder = new MaterialShaderBinder(shader, pins.ExpressionSet, viewLayout, passLayouts);
+        var profile = pins.Profile;
+        var binder = new MaterialShaderBinder(shader, pins.ExpressionSet, profile.ViewLayout, profile.PassLayouts);
         pins.Binder.AdoptVertexRegisters(binder);
         var raw = new DxbcSymbolicExecutor(shader, program, binder, f).Run();
 
@@ -393,7 +411,7 @@ public static class MaterialShaderAnalyzer
         }
 
         /* What is left of the vertex's own data, read for the offset alone, is named by the engine's rule */
-        var named = f.Rewrite(Move(clip), n => interpolants.GetValueOrDefault(n.Id) ?? TranslatedWorldPosition(f, n) ?? vertexInputs?.Invoke(f, n));
+        var named = f.Rewrite(Move(clip), n => interpolants.GetValueOrDefault(n.Id) ?? TranslatedWorldPosition(f, n) ?? profile.VertexInputs?.Invoke(f, n));
         var offset = new Sx[3];
         for (var i = 0; i < 3; i++)
         {
@@ -418,12 +436,13 @@ public static class MaterialShaderAnalyzer
         if (offset.All(o => o.IsFloat(0))) return;
 
         var cleanMemo = new Dictionary<int, Sx>();
-        var legacy = pins.IsLegacy;
         pins.Pins["WorldPositionOffset"] = offset
-            .Select(o => f.Rewrite(o, n => EngineIdiom(f, n) ?? PrimitiveUniform(f, n) ?? (legacy ? MaterialLegacy.EngineIdiom(f, n) : null), cleanMemo))
+            .Select(o => f.Rewrite(o, n => EngineIdiom(f, n) ?? PrimitiveUniform(f, n) ?? profile.PostRewrite?.Invoke(f, n), cleanMemo))
             .ToArray();
         pins.Warnings.AddRange(raw.Warnings.Distinct().Where(w => !pins.Warnings.Contains(w)));
     }
+
+    private static bool IsVelocityInput(Sx n) => n.Kind == SxKind.Leaf && n.Op == "in" && n.Label?.StartsWith("VELOCITY_PREV_POS", StringComparison.OrdinalIgnoreCase) == true;
 
     private static bool Reads(Sx root, Func<Sx, bool> predicate)
     {
@@ -712,6 +731,166 @@ public static class MaterialShaderAnalyzer
         return result;
     }
 
+    private static (Sx[] BaseColor, Sx Metallic, Sx? Specular, Sx? Roughness, Sx?[] Emissive)? RecoverLitTranslucency(SxFactory f, Sx[] color)
+    {
+        static List<Sx> Collect(Sx root)
+        {
+            var seen = new HashSet<int>();
+            var list = new List<Sx>();
+            var stack = new Stack<Sx>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var n = stack.Pop();
+                if (!seen.Add(n.Id)) continue;
+                list.Add(n);
+                foreach (var a in n.Args) stack.Push(a);
+            }
+            return list;
+        }
+        static bool Near(Sx n, double value) => n.IsConst && Math.Abs(n.Float - value) < 1e-5;
+        static bool IsF0Constant(Sx k) => k.IsConst && k.Float > 0 && k.Float <= 0.08f + 1e-5f || k.Is("mul") && k.Args.Any(a => Near(a, 0.08));
+
+        static bool ReadsScene(Sx root) => Collect(root).Any(n => n.Kind == SxKind.Sample && n.Label != null && (n.Label.StartsWith("GBuffers.") || n.Label.Contains("SceneTextures.")));
+        var trees = color.Select(Collect).ToArray();
+        var lanes = new List<Sx>[3];
+        for (var c = 0; c < 3; c++)
+            lanes[c] = trees[c].Where(n => n.Is("add") && n.Args.Any(IsF0Constant) && !ReadsLighting(n) && DecomposeF0(f, [n]) is { } single && !ReadsScene(single.Metallic)).ToList();
+
+        Sx[]? baseColor = null;
+        Sx? metallic = null;
+        Sx? specular = null;
+        var anchors = new HashSet<int>();
+        foreach (var r in lanes[0])
+        {
+            foreach (var g in lanes[1])
+            {
+                foreach (var b in lanes[2])
+                {
+                    if (DecomposeF0(f, [r, g, b]) is not { } split) continue;
+                    baseColor = split.BaseColor;
+                    metallic = split.Metallic;
+                    specular = split.Specular;
+                    anchors.UnionWith([r.Id, g.Id, b.Id]);
+                    break;
+                }
+                if (baseColor != null) break;
+            }
+            if (baseColor != null) break;
+        }
+
+        static Sx? Diffuse(Sx n, out Sx? m)
+        {
+            m = null;
+            if (!n.Is("add") || n.Args.Length != 2) return null;
+            for (var side = 0; side < 2; side++)
+            {
+                var b = n.Args[side];
+                var prod = n.Args[1 - side];
+                if (!prod.Is("mul") || prod.Args.Length != 2) continue;
+                for (var j = 0; j < 2; j++)
+                {
+                    if (!prod.Args[j].Is("neg") || prod.Args[j].Args[0] != b) continue;
+                    m = prod.Args[1 - j];
+                    return b;
+                }
+            }
+            return null;
+        }
+
+        var diffuse = new Sx?[3];
+        for (var c = 0; c < 3; c++)
+        {
+            foreach (var n in trees[c])
+            {
+                if (Diffuse(n, out var m) is not { } b || ReadsLighting(n) || ReadsScene(m!)) continue;
+                if (baseColor != null ? b != baseColor[c] || m != metallic : metallic != null && m != metallic) continue;
+                metallic ??= m;
+                diffuse[c] ??= b;
+                anchors.Add(n.Id);
+            }
+        }
+        static bool LightsDiffuse(Sx root) => Collect(root).Any(n => n.Label != null && (n.Label.StartsWith("TranslucentBasePass.TranslucencyLightingVolume") || n.Label.StartsWith("View.SkyIrradianceEnvironmentMap") || n.Label.StartsWith("View.SkyLightColor")));
+        if (baseColor == null && (diffuse.Any(d => d == null) || metallic == null))
+        {
+            var folded = new Sx[3];
+            for (var c = 0; c < 3; c++)
+            {
+                var products = trees[c].Where(n => n.Is("mul") && n.Args.Length == 2 && n.Args.Count(LightsDiffuse) == 1).ToList();
+                var pick = products.Select(n => n.Args.First(a => !LightsDiffuse(a)))
+                    .Where(d => (d.Is("saturate") || d.IsConst && d.Float > 0 && d.Float <= 1) && !ReadsLighting(d))
+                    .GroupBy(d => d.Id).OrderBy(g => g.First().IsConst).ThenByDescending(g => g.Count()).ThenBy(g => g.Key).FirstOrDefault()?.First();
+                if (pick == null)
+                {
+                    if (trees[c].Any(LightsDiffuse)) return null;
+                    folded[c] = f.Float(0);
+                    continue;
+                }
+                folded[c] = pick;
+                var text = pick.ToString();
+                foreach (var n in products.Where(n => n.Args.Any(a => a == pick || a.Is("saturate") && a.ToString() == text))) anchors.Add(n.Id);
+            }
+            baseColor = folded;
+            metallic = f.Float(0);
+            foreach (var n in trees.SelectMany(t => t))
+            {
+                if (!n.Is("mul") || n.Args.Length != 2 || n.Args.FirstOrDefault(a => a.IsConst && a.Float > 0 && a.Float <= 0.08f + 1e-5f) is not { } k) continue;
+                var other = n.Args.First(a => a != k);
+                if (ReadsLighting(other) || !Collect(other).Any(x => Near(x, 1.04) || Near(x, -1.04))) continue;
+                specular ??= f.Float(k.Float / 0.08f);
+                anchors.Add(n.Id);
+            }
+        }
+        else if (baseColor == null) baseColor = diffuse.Select(d => d!).ToArray();
+
+        Sx? roughness = null;
+        foreach (var n in trees.SelectMany(t => t))
+        {
+            if (!n.Is("add") || n.Args.Length != 2 || !n.Args.Any(a => Near(a, 0.0425))) continue;
+            var prod = n.Args.First(a => !Near(a, 0.0425));
+            if (!prod.Is("mul") || prod.Args.Length != 2 || !prod.Args.Any(a => Near(a, -0.0275))) continue;
+            roughness = prod.Args.First(a => !Near(a, -0.0275));
+            anchors.Add(n.Id);
+            break;
+        }
+        if (roughness == null)
+        {
+            foreach (var n in trees.SelectMany(t => t))
+            {
+                if (!n.Is("add") || n.Args.Length != 2 || n.Args.FirstOrDefault(a => a.IsConst) is not { } y) continue;
+                var r = (0.0425 - y.Float) / 0.0275;
+                if (r < -1e-4 || r > 1 + 1e-4 || !Collect(n.Args.First(a => a != y)).Any(x => Near(x, -9.28))) continue;
+                roughness = f.Float((float) Math.Clamp(r, 0, 1));
+                anchors.Add(n.Id);
+                break;
+            }
+        }
+
+        var lit = new Dictionary<int, bool>();
+        bool Lit(Sx term)
+        {
+            if (lit.TryGetValue(term.Id, out var known)) return known;
+            return lit[term.Id] = ReadsLighting(term) || Collect(term).Any(n => anchors.Contains(n.Id));
+        }
+        var emissive = new Sx?[3];
+        for (var c = 0; c < 3; c++)
+        {
+            var terms = new List<Sx>();
+            void Flatten(Sx x)
+            {
+                if (!Lit(x)) terms.Add(x);
+                else if (x.Is("add") && x.Args.Length == 2)
+                {
+                    Flatten(x.Args[0]);
+                    Flatten(x.Args[1]);
+                }
+            }
+            Flatten(color[c]);
+            emissive[c] = terms.Count == 0 ? f.Float(0) : terms.Aggregate((a, b) => f.Op("add", a, b));
+        }
+        return (baseColor, metallic!, specular, roughness, emissive);
+    }
+
     private static (Sx[] BaseColor, Sx Metallic, Sx Specular)? DecomposeF0(SxFactory f, Sx[] f0)
     {
         Sx? metallic = null;
@@ -758,7 +937,7 @@ public static class MaterialShaderAnalyzer
 
     private static readonly string[] LightingResourcePrefixes =
     [
-        "TranslucentBasePass.TranslucencyLightingVolume.",
+        "TranslucentBasePass.TranslucencyLightingVolume",
         "TranslucentBasePass.LumenParameters.",
         "TranslucentBasePass.Shared.Reflection.",
         "TranslucentBasePass.Shared.Forward.",

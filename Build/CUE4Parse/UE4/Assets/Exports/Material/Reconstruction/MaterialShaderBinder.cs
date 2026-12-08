@@ -231,10 +231,30 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         return b.ResourceIndex < _materialResources.Count ? _materialResources[b.ResourceIndex] : null;
     }
 
+    public IReadOnlyDictionary<int, string>? LooseTextures { get; set; }
+
+    private static string LooseLabel(string name) => name switch
+    {
+        "SceneColorTexture" => "TranslucentBasePass.SceneTextures.SceneColorTexture",
+        "SceneDepthTexture" or "SceneDepthTextureNonMS" => "TranslucentBasePass.SceneTextures.SceneDepthTexture",
+        "CustomDepthTexture" or "CustomDepthTextureNonMS" => "TranslucentBasePass.SceneTextures.CustomDepthTexture",
+        "CustomStencilTexture" => "TranslucentBasePass.SceneTextures.CustomStencilTexture",
+        "SceneColorCopyTexture" => "TranslucentBasePass.SceneColorCopyTexture",
+        "ReflectionCubemap" or "SkyLightCubemap" or "SkyLightBlendDestinationCubemap" or "PlanarReflectionTexture" => "TranslucentBasePass.Shared.Reflection." + name,
+        "ForwardLocalLightBuffer" or "NumCulledLightsGrid" or "CulledLightDataGrid" or "InstancedForwardLocalLightBuffer" or "InstancedNumCulledLightsGrid"
+            or "InstancedCulledLightDataGrid" or "LightAttenuationTexture" or "IndirectOcclusionTexture" or "ResolvedSceneDepthTexture" => "TranslucentBasePass.Shared.Forward." + name,
+        "FogInscatteringColorCubemap" or "IntegratedLightScattering" => "TranslucentBasePass.Shared.Fog." + name,
+        "HZBTexture" or "PrevSceneColor" => "TranslucentBasePass.SSR." + name,
+        _ when name.StartsWith("TranslucencyLightingVolume", StringComparison.Ordinal) => "TranslucentBasePass." + name,
+        _ => "SceneTextures." + name
+    };
+
     public string? ResourceLabel(int resource)
     {
         var material = MaterialTexture(resource);
         if (material != null) return material.Label;
+        if (LooseTextures != null && !_textureRegisters.ContainsKey(resource) && LooseTextures.TryGetValue(resource, out var loose))
+            return LooseLabel(loose);
         if (_textureRegisters.TryGetValue(resource, out var b))
         {
             var ub = UniformName(b.Ub);

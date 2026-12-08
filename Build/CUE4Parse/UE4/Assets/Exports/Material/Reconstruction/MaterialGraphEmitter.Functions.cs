@@ -69,6 +69,7 @@ public sealed partial class MaterialGraphEmitter
             foreach (var a in n.Args) stack.Push(a);
         }
 
+        var interior = NativeInterior();
         var candidates = new List<(FunctionPattern Pattern, int Output, int Lane, Sx Root, FunctionBinding Binding, int Ops)>();
         lock (_functions.Sync)
         {
@@ -95,7 +96,7 @@ public sealed partial class MaterialGraphEmitter
                                 matcher.Reset();
                                 if (!matcher.Match(p, t)) continue;
                                 var binding = matcher.Binding();
-                                if (binding.Textures.Values.Any(IsVirtualSample)) continue;
+                                if (binding.Textures.Values.Any(IsVirtualSample) || SplitsNative(t, binding, interior)) continue;
                                 candidates.Add((pattern, o, l, t, binding, pattern.LaneOps[o][l]));
                             }
                         }

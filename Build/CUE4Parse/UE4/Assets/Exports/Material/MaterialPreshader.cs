@@ -121,6 +121,13 @@ public sealed class PreshaderTextureProperty(EPreshaderOpcode opcode, string par
     public override string ToString() => $"{Opcode}(\"{ParameterName}\", tex {TextureIndex})";
 }
 
+public sealed class PreshaderViewValue(string label) : PreshaderNode
+{
+    public readonly string Label = label;
+    public override int NumComponents => 1;
+    public override string ToString() => Label;
+}
+
 public sealed class PreshaderSlot
 {
     public required int BufferOffset;
