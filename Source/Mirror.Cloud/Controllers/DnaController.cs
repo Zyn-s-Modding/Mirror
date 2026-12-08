@@ -38,6 +38,8 @@ public partial class CloudApiController
          * reader ends up for all of them, so one registration covers every kind of node. */
         ObjectTypeRegistry.RegisterClass("EdGraphNode", typeof(UGraphNode));
 
+        ObjectTypeRegistry.RegisterClass("SoundWave", typeof(ULegacySoundWave));
+
         foreach (var type in new[]
         {
             "NiagaraDataInterfaceCurve", "NiagaraDataInterfaceVector2DCurve", "NiagaraDataInterfaceVectorCurve",
