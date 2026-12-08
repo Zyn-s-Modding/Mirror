@@ -6,11 +6,15 @@ using System.Runtime.CompilerServices;
 using CUE4Parse.FileProvider;
 using CUE4Parse.FileProvider.Vfs;
 using CUE4Parse.UE4.AssetRegistry;
+using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Assets.Objects;
 using CUE4Parse.UE4.Objects.UObject;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
+
+public sealed record SwitchWiring(HashSet<string> True, HashSet<string> False, HashSet<string> Group);
 
 /* Finds the compiled permutations of a material: its own, and one for every instance below it that
  * overrides a static switch and so was cooked with shaders of its own. */
@@ -65,6 +69,79 @@ public static class MaterialPermutations
         return defaults;
     }
 
+    /* The parameters each switch of a 4.x cook is wired to on its true and false side, through the
+     * expressions the cook keeps (parameters, switches, samples and calls, which still name what feeds them) */
+    public static Dictionary<string, SwitchWiring> SwitchWiringOf(UMaterial material)
+    {
+        var wiring = new Dictionary<string, SwitchWiring>(StringComparer.OrdinalIgnoreCase);
+        FPackageIndex[] list;
+        try
+        {
+            if (material.CachedExpressionData != null || !material.TryGetValue(out list, "Expressions")) return wiring;
+        }
+        catch (Exception)
+        {
+            return wiring;
+        }
+
+        var nodes = new Dictionary<string, (string Type, string? Parameter, string? Group, JToken Properties)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var index in list)
+        {
+            if (index == null || index.IsNull) continue;
+            try
+            {
+                if (!index.TryLoad(out UObject expression)) continue;
+                var json = JToken.Parse(JsonConvert.SerializeObject(expression));
+                var group = expression.TryGetValue(out FName g, "Group") && !g.IsNone ? g.Text : null;
+                nodes[expression.Name] = (expression.ExportType, expression.TryGetValue(out FName name, "ParameterName") && !name.IsNone ? name.Text : null, group, json["Properties"] ?? new JObject());
+            }
+            catch (Exception)
+            {
+                /* An expression that will not load is a link fewer */
+            }
+        }
+
+        static IEnumerable<string> Feeds(JToken token) => token.SelectTokens("..ExpressionName").Select(t => t.ToString()).Where(n => n is not ("" or "None"));
+
+        HashSet<string> Parameters(JToken? input)
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (input == null) return found;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var stack = new Stack<string>(Feeds(input));
+            while (stack.Count > 0)
+            {
+                var name = stack.Pop();
+                if (!seen.Add(name) || !nodes.TryGetValue(name, out var node)) continue;
+                if (node.Parameter != null) found.Add(node.Parameter);
+                foreach (var feed in Feeds(node.Properties)) stack.Push(feed);
+            }
+            return found;
+        }
+
+        HashSet<string> Grouped(string? group) => group == null ? [] : nodes.Values
+            .Where(n => n.Parameter != null && n.Group == group && n.Type is not ("MaterialExpressionStaticSwitchParameter" or "MaterialExpressionStaticBoolParameter"))
+            .Select(n => n.Parameter!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (name, node) in nodes)
+        {
+            if (node.Parameter == null) continue;
+            if (node.Type == "MaterialExpressionStaticSwitchParameter")
+            {
+                wiring[node.Parameter] = new SwitchWiring(Parameters(node.Properties["A"]), Parameters(node.Properties["B"]), Grouped(node.Group));
+            }
+            else if (node.Type == "MaterialExpressionStaticBoolParameter")
+            {
+                var users = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (_, user) in nodes.Where(n => Feeds(n.Value.Properties).Contains(name, StringComparer.OrdinalIgnoreCase)))
+                    users.UnionWith(Parameters(user.Properties));
+                users.Remove(node.Parameter);
+                wiring[node.Parameter] = new SwitchWiring(users, users, Grouped(node.Group));
+            }
+        }
+        return wiring;
+    }
+
     /* The switches a material was compiled with: the base material's defaults, overridden by each
      * instance on the way down to this one */
     public static Dictionary<string, bool> SwitchValues(UMaterialInterface material)
@@ -98,6 +175,7 @@ public static class MaterialPermutations
         {
             if (Children.TryGetValue(provider, out var cached)) return cached;
             var index = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var untagged = new List<(string Package, string ObjectPath)>();
             foreach (var (path, file) in provider.Files)
             {
                 if (!path.EndsWith("AssetRegistry.bin", StringComparison.OrdinalIgnoreCase) || path.Contains("Editor", StringComparison.OrdinalIgnoreCase)) continue;
@@ -108,7 +186,11 @@ public static class MaterialPermutations
                     {
                         if (asset.TagsAndValues is null || !asset.AssetClass.Text.StartsWith("MaterialInstance", StringComparison.Ordinal)) continue;
                         var parent = asset.TagsAndValues.FirstOrDefault(t => t.Key.Text == "Parent").Value;
-                        if (string.IsNullOrEmpty(parent)) continue;
+                        if (string.IsNullOrEmpty(parent))
+                        {
+                            untagged.Add((asset.PackageName.Text, asset.ObjectPath));
+                            continue;
+                        }
                         var quote = parent.IndexOf('\'');
                         if (quote >= 0) parent = parent[(quote + 1)..].TrimEnd('\'', '"');
                         if (!index.TryGetValue(parent, out var list)) index[parent] = list = [];
@@ -120,9 +202,55 @@ public static class MaterialPermutations
                     /* A registry this can't read only means fewer permutations */
                 }
             }
+            foreach (var (package, objectPath) in untagged.DistinctBy(u => u.ObjectPath))
+                foreach (var parent in ImportedMaterials(provider, package))
+                {
+                    if (!index.TryGetValue(parent, out var list)) index[parent] = list = [];
+                    list.Add(objectPath);
+                }
             Children.Add(provider, index);
             return index;
         }
+    }
+
+    private static IEnumerable<string> ImportedMaterials(IFileProvider provider, string package)
+    {
+        Package? loaded;
+        try
+        {
+            loaded = provider.LoadPackage(package) as Package;
+        }
+        catch (Exception)
+        {
+            yield break;
+        }
+        if (loaded == null) yield break;
+
+        var imports = loaded.ImportMap;
+        foreach (var import in imports)
+        {
+            if (import.ClassName.Text is not ("Material" or "MaterialInstanceConstant")) continue;
+            var outer = -import.OuterIndex.Index - 1;
+            if (!import.OuterIndex.IsImport || outer >= imports.Length || !imports[outer].OuterIndex.IsNull) continue;
+            yield return imports[outer].ObjectName.Text + "." + import.ObjectName.Text;
+        }
+    }
+
+    private static string GamePath(string objectPath)
+    {
+        var content = objectPath.IndexOf("/Content/", StringComparison.OrdinalIgnoreCase);
+        return !objectPath.StartsWith('/') && content > 0 ? "/Game/" + objectPath[(content + "/Content/".Length)..] : objectPath;
+    }
+
+    private static bool DescendsFrom(UMaterialInterface material, string objectPath)
+    {
+        UMaterialInterface? at = material;
+        for (var depth = 0; at != null && depth < 32; depth++)
+        {
+            if (at is UMaterial) return string.Equals(GamePath(at.GetPathName()), GamePath(objectPath), StringComparison.OrdinalIgnoreCase);
+            at = (at as UMaterialInstance)?.Parent as UMaterialInterface;
+        }
+        return false;
     }
 
     public static IEnumerable<string> Descendants(IFileProvider provider, string objectPath)
@@ -133,9 +261,8 @@ public static class MaterialPermutations
 
         /* The registry names parents the way the game does (/Game/...), and a package loaded from the
          * files is named by where it sits in them (Project/Content/...) */
-        var content = objectPath.IndexOf("/Content/", StringComparison.OrdinalIgnoreCase);
-        if (!objectPath.StartsWith('/') && content > 0)
-            queue.Enqueue("/Game/" + objectPath[(content + "/Content/".Length)..]);
+        if (GamePath(objectPath) is var game && game != objectPath)
+            queue.Enqueue(game);
         while (queue.Count > 0)
         {
             if (!index.TryGetValue(queue.Dequeue(), out var children)) continue;
@@ -168,7 +295,7 @@ public static class MaterialPermutations
             UMaterialInstance? instance;
             try { instance = provider.LoadPackageObject<UMaterialInstance>(path); }
             catch (Exception) { continue; }
-            if (instance is not { bHasStaticPermutationResource: true }) continue;
+            if (instance is not { bHasStaticPermutationResource: true } || !DescendsFrom(instance, material.GetPathName())) continue;
 
             var switches = SwitchValues(instance);
             if (!seen.Add(Key(switches))) continue;
@@ -184,7 +311,16 @@ public static class MaterialPermutations
         }
 
         if (permutations.Count == 1) return baseGraph;
-        var merged = MaterialPermutationMerger.Merge(permutations, material.Name, material.GetPathName().Split('.')[0]);
+        JObject merged;
+        try
+        {
+            merged = MaterialPermutationMerger.Merge(permutations, material.Name, material.GetPathName().Split('.')[0], SwitchWiringOf(material));
+        }
+        catch (InvalidOperationException e)
+        {
+            ((JArray) baseGraph["warnings"]!).Add($"static switches were not rebuilt: {e.Message}");
+            return baseGraph;
+        }
         if (skipped.Count > 0)
             ((JArray) merged["warnings"]!).Add($"only the first {maxPermutations} permutations were read; {skipped.Count} more instance(s) were left out");
         return merged;

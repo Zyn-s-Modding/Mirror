@@ -38,6 +38,7 @@ public static partial class MaterialPermutationMerger
         public readonly Dictionary<string, JObject> Nodes = new();
         public readonly Dictionary<string, string> Types = new();
         public readonly Dictionary<string, string> Canonical = new();
+        public required Dictionary<string, string> Interned;
         public JObject Pins = new();
     }
 
@@ -61,13 +62,18 @@ public static partial class MaterialPermutationMerger
         public readonly Dictionary<string, JObject> BaseParameters = new(StringComparer.OrdinalIgnoreCase);
         public readonly List<string> Warnings = [];
         public readonly HashSet<string> UsedSwitches = new(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<(int, string)> Copying = [];
+        public IReadOnlyDictionary<string, SwitchWiring> Wiring = new Dictionary<string, SwitchWiring>();
     }
 
-    public static JObject Merge(IReadOnlyList<MaterialPermutation> permutations, string materialName, string materialPath)
+    public static JObject Merge(IReadOnlyList<MaterialPermutation> permutations, string materialName, string materialPath,
+        IReadOnlyDictionary<string, SwitchWiring>? wiring = null)
     {
         if (permutations.Count == 0) throw new ArgumentException("No permutations", nameof(permutations));
-        var graphs = permutations.Select((p, i) => Parse(p, i)).ToList();
+        var interned = new Dictionary<string, string>();
+        var graphs = permutations.Select((p, i) => Parse(p, i, interned)).ToList();
         var state = new State { Graphs = graphs, Defaults = permutations[0].Switches };
+        if (wiring != null) state.Wiring = wiring;
 
         foreach (var (_, node) in graphs[0].Nodes)
             if (node["Properties"]?["ParameterName"] is JValue { Type: JTokenType.String } name)
@@ -118,9 +124,9 @@ public static partial class MaterialPermutationMerger
 
     public static IEnumerable<string> WarningsOf(JObject merged) => merged["warnings"]?.Values<string>().OfType<string>() ?? [];
 
-    private static Graph Parse(MaterialPermutation permutation, int index)
+    private static Graph Parse(MaterialPermutation permutation, int index, Dictionary<string, string> interned)
     {
-        var graph = new Graph { Index = index, Permutation = permutation };
+        var graph = new Graph { Index = index, Permutation = permutation, Interned = interned };
         var exports = (JArray) permutation.Graph["exports"]!;
         foreach (var export in exports.OfType<JObject>())
         {
@@ -196,7 +202,9 @@ public static partial class MaterialPermutationMerger
             if (isParameter && ParameterValueFields.Contains(p.Name)) continue;
             text.Append(p.Name).Append('=').Append(Write(graph, p.Value, true)).Append(';');
         }
-        var result = text.Append('}').ToString();
+        var written = text.Append('}').ToString();
+        if (!graph.Interned.TryGetValue(written, out var result))
+            graph.Interned[written] = result = "#" + graph.Interned.Count;
         graph.Canonical[node] = result;
         return result;
     }
@@ -242,12 +250,24 @@ public static partial class MaterialPermutationMerger
 
     private static (string Node, int Output) MergeItems(State state, List<Item> items)
     {
+        var merged = "items:" + string.Join("|", items.Select(i => i.Graph.Index + ":" + i.Node + ":" + i.Output + ":" + i.Pin));
+        if (state.Memo.TryGetValue(merged, out var known)) return known;
+        var result = MergeItemsOnce(state, items);
+        state.Memo[merged] = result;
+        return result;
+    }
+
+    private static (string Node, int Output) MergeItemsOnce(State state, List<Item> items)
+    {
         var keys = items.Select(KeyOf).ToList();
         if (keys.Distinct().Count() == 1)
         {
             var first = items[0];
             return first.Node == null ? (DefaultPin(state, first.Pin), 0) : (Copy(state, first.Graph, first.Node), first.Output);
         }
+
+        if (items.All(i => i.Node != null && i.Graph.Types[i.Node] == "MaterialExpressionSetMaterialAttributes"))
+            return (MergeAttributes(state, items), 0);
 
         if (items.All(i => i.Node != null) && items.Select(i => i.Output).Distinct().Count() == 1
             && items.Select(i => Shape(i.Graph, i.Node!)).Distinct().Count() == 1)
@@ -284,6 +304,34 @@ public static partial class MaterialPermutationMerger
         }
 
         return Split(state, items, keys);
+    }
+
+    /* A permutation that leaves an attribute unset has one input fewer, so attributes are lined up by
+     * name, and one a permutation leaves out is the attribute's default there */
+    private static string MergeAttributes(State state, List<Item> items)
+    {
+        JObject? InputOf(Item item, string attribute) => ((JArray) item.Graph.Nodes[item.Node!]["Properties"]!["Inputs"]!)
+            .OfType<JObject>().FirstOrDefault(i => (string?) i["InputName"] == attribute);
+        var names = items.SelectMany(i => ((JArray) i.Graph.Nodes[i.Node!]["Properties"]!["AttributeSetNames"]!).Values<string>().OfType<string>())
+            .Distinct().ToList();
+
+        var inputs = new JArray { new JObject() };
+        var childKeys = new List<string>();
+        foreach (var attribute in names)
+        {
+            var childItems = items.Select(item => InputOf(item, attribute) is { } input && NodeOf(input) is { } child && item.Graph.Nodes.ContainsKey(child)
+                ? new Item(item.Graph, child, input.Value<int?>("OutputIndex") ?? 0, attribute)
+                : new Item(item.Graph, null, 0, attribute)).ToList();
+            var (node, output) = MergeItems(state, childItems);
+            inputs.Add(new JObject { ["Expression"] = Placeholder(node), ["OutputIndex"] = output, ["InputName"] = attribute });
+            childKeys.Add(attribute + "=" + node + ":" + output);
+        }
+
+        var key = "attributes:" + string.Join(",", childKeys);
+        if (state.Memo.TryGetValue(key, out var existing)) return existing.Node;
+        var built = Add(state, "MaterialExpressionSetMaterialAttributes", new JObject { ["Inputs"] = inputs, ["AttributeSetNames"] = new JArray(names) });
+        state.Memo[key] = (built.Name, 0);
+        return built.Name;
     }
 
     private static readonly HashSet<string> Commutative =
@@ -359,6 +407,25 @@ public static partial class MaterialPermutationMerger
         var chosen = tied[0];
         if (tied.Count > 1)
         {
+            HashSet<string> Side(string s, bool value) => items.Where(i => i.Node != null && Value(state, i.Graph, s) == value)
+                .SelectMany(i => ParameterNames(i.Graph, i.Node!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            (int Wired, int Grouped) Evidence(string s)
+            {
+                if (!state.Wiring.TryGetValue(s, out var w)) return (0, 0);
+                var (whenOn, whenOff) = (Side(s, true), Side(s, false));
+                var wired = w.True.Count(p => whenOn.Contains(p) && !whenOff.Contains(p)) + w.False.Count(p => whenOff.Contains(p) && !whenOn.Contains(p));
+                var grouped = w.Group.Count(p => whenOn.Contains(p) != whenOff.Contains(p));
+                return (wired, grouped);
+            }
+            var evidence = tied.Select(s => (Switch: s, Score: Evidence(s))).OrderByDescending(x => x.Score.Wired).ThenByDescending(x => x.Score.Grouped).ToList();
+            if (evidence[0].Score != evidence[1].Score)
+            {
+                tied = [evidence[0].Switch, ..tied.Where(t => t != evidence[0].Switch)];
+                chosen = tied[0];
+                var reason = evidence[0].Score.Wired > evidence[1].Score.Wired ? "the cooked material wires it to the parameters that differ" : "the parameters that differ are in its group";
+                state.Warnings.Add($"{items[0].Pin}: {string.Join(", ", tied)} split the permutations alike; {chosen} was chosen because {reason}");
+                goto Build;
+            }
             var context = Tokens(items[0].Pin).Concat(items.Where(i => i.Node != null)
                 .SelectMany(i => ParameterNames(i.Graph, i.Node!)).SelectMany(Tokens)).ToHashSet();
             var ranked = tied.Select(s => (Switch: s, Match: Tokens(s).Count(t => context.Any(c => c.StartsWith(t) || t.StartsWith(c))))).OrderByDescending(x => x.Match).ToList();
@@ -370,6 +437,7 @@ public static partial class MaterialPermutationMerger
                 : $"{items[0].Pin}: {string.Join(", ", tied)} explain the difference equally well; {chosen} was chosen {how}");
         }
 
+        Build:
         state.UsedSwitches.Add(chosen);
         var onItems = items.Where(i => Value(state, i.Graph, chosen)).ToList();
         var offItems = items.Where(i => !Value(state, i.Graph, chosen)).ToList();
@@ -426,6 +494,7 @@ public static partial class MaterialPermutationMerger
     {
         var key = "copy:" + Canonical(graph, node);
         if (state.Memo.TryGetValue(key, out var existing)) return existing.Node;
+        if (!state.Copying.Add((graph.Index, node))) throw new InvalidOperationException($"{graph.Permutation.Source}'s graph loops back through {node}");
         var properties = (JObject) graph.Nodes[node]["Properties"]!.DeepClone();
         properties.Remove(EditorX);
         properties.Remove(EditorY);
@@ -437,6 +506,7 @@ public static partial class MaterialPermutationMerger
         }
         var built = Add(state, graph.Types[node], properties);
         state.Memo[key] = (built.Name, 0);
+        state.Copying.Remove((graph.Index, node));
         return built.Name;
     }
 
@@ -489,16 +559,35 @@ public static partial class MaterialPermutationMerger
 
     private static void Layout(State state, List<string> roots, List<Built> unconnected)
     {
-        var depth = new Dictionary<string, int>();
-        var queue = new Queue<(string, int)>();
-        foreach (var r in roots) queue.Enqueue((r, 1));
-        while (queue.Count > 0)
+        var order = new List<string>();
+        var visited = new HashSet<string>();
+        foreach (var root in roots)
         {
-            var (name, d) = queue.Dequeue();
-            if (depth.TryGetValue(name, out var existing) && existing >= d) continue;
-            depth[name] = d;
-            if (d > 200) continue;
-            foreach (var child in Children(state.ByName[name]).Distinct()) queue.Enqueue((child, d + 1));
+            if (!visited.Add(root)) continue;
+            var stack = new Stack<(string Name, IEnumerator<string> Children)>();
+            stack.Push((root, Children(state.ByName[root]).Distinct().GetEnumerator()));
+            while (stack.Count > 0)
+            {
+                var (name, children) = stack.Peek();
+                if (children.MoveNext())
+                {
+                    if (visited.Add(children.Current)) stack.Push((children.Current, Children(state.ByName[children.Current]).Distinct().GetEnumerator()));
+                    continue;
+                }
+                stack.Pop();
+                order.Add(name);
+            }
+        }
+
+        var depth = new Dictionary<string, int>();
+        foreach (var root in roots) depth[root] = 1;
+        for (var i = order.Count - 1; i >= 0; i--)
+        {
+            var name = order[i];
+            if (!depth.TryGetValue(name, out var d)) continue;
+            foreach (var child in Children(state.ByName[name]))
+                if (!depth.TryGetValue(child, out var existing) || existing < Math.Min(d + 1, 201))
+                    depth[child] = Math.Min(d + 1, 201);
         }
 
         var rows = new Dictionary<int, int>();
@@ -544,7 +633,7 @@ public static partial class MaterialPermutationMerger
                     /* An input made here for a switch carries no channels of its own, and the output it
                      * names compiles to the whole RGBA unless the input says which part it wants */
                     if (input["Mask"] == null && state.ByName.TryGetValue(name, out var target)
-                        && MaterialGraphEmitter.OutputMask(target.Type["MaterialExpression".Length..], input.Value<int?>("OutputIndex") ?? 0, true) is { } mask)
+                        && MaterialGraphEmitter.OutputMask(target.Type["MaterialExpression".Length..], input.Value<int?>("OutputIndex") ?? 0) is { } mask)
                     {
                         input["Mask"] = 1;
                         input["MaskR"] = mask[0] ? 1 : 0;

@@ -111,7 +111,8 @@ public sealed partial class MaterialGraphEmitter
             /* A lane that reads the same in two variants of one function (one with an input held at its
              * default, one without) belongs to the same call whichever of them it was found with */
             var call = _calls.FirstOrDefault(k => SameLane(k.Pattern, c.Pattern, c.Output, c.Lane) && k.Binding.CompatibleWith(c.Binding)
-                && (!k.Outputs.TryGetValue(c.Output, out var used) || !used.ContainsKey(c.Lane) || used[c.Lane] == c.Root));
+                && (!k.Outputs.TryGetValue(c.Output, out var used) || !used.ContainsKey(c.Lane) || used[c.Lane] == c.Root)
+                && !Feeds(k.Binding.Values.Values, [c.Root]) && !Feeds(c.Binding.Values.Values, k.Outputs.Values.SelectMany(o => o.Values)));
             if (call == null)
             {
                 call = new FunctionCall { Pattern = c.Pattern, Binding = c.Binding.Clone() };
@@ -134,6 +135,23 @@ public sealed partial class MaterialGraphEmitter
             foreach (var (output, lanes) in call.Outputs)
                 foreach (var (lane, root) in lanes)
                     _callRoots[root.Id] = (call, output, lane);
+    }
+
+    /* One call can't take in what comes out of it, so a lane computed from another lane's result is
+     * a call of its own */
+    private static bool Feeds(IEnumerable<Sx> inputs, IEnumerable<Sx> roots)
+    {
+        var targets = roots.Select(r => r.Id).ToHashSet();
+        var seen = new HashSet<int>();
+        var stack = new Stack<Sx>(inputs);
+        while (stack.Count > 0)
+        {
+            var n = stack.Pop();
+            if (targets.Contains(n.Id)) return true;
+            if (!seen.Add(n.Id)) continue;
+            foreach (var a in n.Args) stack.Push(a);
+        }
+        return false;
     }
 
     private static bool SameLane(FunctionPattern a, FunctionPattern b, int output, int lane) => a == b

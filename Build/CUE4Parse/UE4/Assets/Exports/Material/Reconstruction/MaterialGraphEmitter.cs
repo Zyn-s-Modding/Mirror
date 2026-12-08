@@ -22,8 +22,7 @@ public sealed partial class MaterialGraphEmitter
         public int Components = 1;
         public Value? Source;
         public int Component = -1;
-        /* Set on a value standing for the RGB of a wider output it is wired from as it is: a 4.20
-         * vector's RGBA where only RGB is read. A material pin and arithmetic with a scalar take the
+        /* Set on a value standing for the RGB of a wider output it is wired from as it is. A material pin and arithmetic with a scalar take the
          * wider value and drop the rest, as the editor does; anywhere else gets this, the mask. */
         public Func<Value>? Exact;
     }
@@ -429,7 +428,7 @@ public sealed partial class MaterialGraphEmitter
          * is wired. A texture sample, colour or vector parameter compiles to its whole RGBA whichever
          * output is asked for, and only the input's mask narrows it: left off, the R of a sample is the
          * whole sample and its RGB is four wide, which then meets anything three wide as an error */
-        if (OutputMask(e.Type["MaterialExpression".Length..], v.Output, _pins.IsLegacy) is { } mask)
+        if (OutputMask(e.Type["MaterialExpression".Length..], v.Output) is { } mask)
         {
             json["Mask"] = 1;
             json["MaskR"] = mask[0] ? 1 : 0;
@@ -440,9 +439,7 @@ public sealed partial class MaterialGraphEmitter
         return json;
     }
 
-    /* Output 0 of a vector parameter is RGB in UE5 and the one RGBA output in 4.20, so that one is only
-     * said where the engine is known */
-    internal static bool[]? OutputMask(string type, int output, bool legacy)
+    internal static bool[]? OutputMask(string type, int output)
     {
         bool[]? Channel(int i) => i is >= 0 and < 4 ? [i == 0, i == 1, i == 2, i == 3] : null;
 
@@ -456,7 +453,7 @@ public sealed partial class MaterialGraphEmitter
         if (type is "VectorParameter" or "DoubleVectorParameter")
             return output switch
             {
-                0 => legacy ? null : [true, true, true, false],
+                0 => [true, true, true, false],
                 5 => [true, true, true, true],
                 _ => Channel(output - 1)
             };
@@ -539,6 +536,9 @@ public sealed partial class MaterialGraphEmitter
     private Value Mask(Value v, int component)
     {
         if (v.Components == 1) return v;
+        if (v.Components == 4 && v.Exact == null && v.Output == 5 && component is >= 0 and < 4
+            && _byName.TryGetValue(v.Node, out var vector) && vector.Type == "MaterialExpressionVectorParameter")
+            return new Value { Node = v.Node, Output = 1 + component, Components = 1, Source = v, Component = component };
         return Keyed($"m:{v.Node}:{v.Output}:{component}", () =>
         {
             var e = Create("ComponentMask");
@@ -558,20 +558,26 @@ public sealed partial class MaterialGraphEmitter
     {
         if (v.Components == count) return Strict(v);
         if (count == 1) return Mask(v, 0);
+        if (count > v.Components && v.Output == 0 && v.Exact == null && Rgba(v) is { } rgba) return MaskRange(rgba, count);
 
-        /* A vector parameter's RGB is an output of its own in UE5 (RGBA is 5), and in 4.20 the
-         * single RGBA output is wired as it is wherever the rest is dropped anyway */
-        if (count == 3 && v.Components == 4 && v.Exact == null && _byName.TryGetValue(v.Node, out var source) && source.Type == "MaterialExpressionVectorParameter")
-        {
-            if (v.Output == 5) return new Value { Node = v.Node, Output = 0, Components = 3 };
-            if (v.Output == 0 && _pins.IsLegacy)
-            {
-                var whole = v;
-                return new Value { Node = v.Node, Output = 0, Components = 3, Exact = () => MaskNode(whole, 3) };
-            }
-        }
+        /* A vector parameter's RGB is an output of its own (RGBA is 5) */
+        if (count == 3 && v.Components == 4 && v.Exact == null && v.Output == 5 && _byName.TryGetValue(v.Node, out var source) && source.Type == "MaterialExpressionVectorParameter")
+            return new Value { Node = v.Node, Output = 0, Components = 3 };
 
         return MaskNode(v, count);
+    }
+
+    /* The RGB output of a sample or colour is three wide; the whole of it is its RGBA output where it
+     * has one, and its RGB with its A put back where it has not */
+    private Value? Rgba(Value v)
+    {
+        if (!_byName.TryGetValue(v.Node, out var e)) return null;
+        var type = e.Type["MaterialExpression".Length..];
+        if (type.Contains("TextureSample") || type is "ParticleSubUV" or "VectorParameter" or "DoubleVectorParameter")
+            return new Value { Node = v.Node, Output = 5, Components = 4 };
+        if (type is "VertexColor" or "ParticleColor")
+            return Keyed($"rgba:{v.Node}", () => Append(new Value { Node = v.Node, Output = 0, Components = 3 }, new Value { Node = v.Node, Output = 4, Components = 1 }));
+        return null;
     }
 
     private Value MaskNode(Value v, int count)
@@ -1223,8 +1229,7 @@ public sealed partial class MaterialGraphEmitter
                         ["R"] = d.Length > 0 ? d[0] : 0f, ["G"] = d.Length > 1 ? d[1] : 0f,
                         ["B"] = d.Length > 2 ? d[2] : 0f, ["A"] = d.Length > 3 ? d[3] : 0f
                     };
-                    /* RGBA: output 5 in UE5, and 4.20's output 0, which is the whole vector there */
-                    return new Value { Node = vector.Name, Output = _pins.IsLegacy ? 0 : 5, Components = 4 };
+                    return new Value { Node = vector.Name, Output = 5, Components = 4 };
                 });
             case PreshaderSwizzle swizzle:
             {
