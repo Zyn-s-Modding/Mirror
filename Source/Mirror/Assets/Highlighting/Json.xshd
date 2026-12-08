@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<!-- Json in Mirror's colours: keys in the app's blue, strings warm, numbers green, literals violet,
+     the punctuation pushed back so the values read first. Package paths inside strings are picked out. -->
+<SyntaxDefinition name="MirrorJson" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+    <Color name="Key" foreground="#8FBAFF" />
+    <Color name="String" foreground="#E3BB86" />
+    <Color name="Path" foreground="#F2D4A6" />
+    <Color name="Number" foreground="#86D39A" />
+    <Color name="Literal" foreground="#C39BEF" />
+    <Color name="Punctuation" foreground="#5F6774" />
+
+    <!-- Inside a string: escapes are skipped over, and package paths stand out -->
+    <RuleSet name="StringContent">
+        <Span begin="\\" end="." />
+        <Rule color="Path">/(?:Game|Script|Engine)/[^"']+</Rule>
+    </RuleSet>
+
+    <RuleSet name="KeyContent">
+        <Span begin="\\" end="." />
+    </RuleSet>
+
+    <RuleSet>
+        <!-- A key is a string with a colon after it -->
+        <Span color="Key" ruleSet="KeyContent">
+            <Begin>"(?=(?:[^"\\]|\\.)*"\s*:)</Begin>
+            <End>"</End>
+        </Span>
+
+        <Span color="String" ruleSet="StringContent">
+            <Begin>"</Begin>
+            <End>"</End>
+        </Span>
+
+        <Rule color="Number">-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b</Rule>
+
+        <Keywords color="Literal">
+            <Word>true</Word>
+            <Word>false</Word>
+            <Word>null</Word>
+        </Keywords>
+
+        <Rule color="Punctuation">[\[\]{}:,]</Rule>
+    </RuleSet>
+</SyntaxDefinition>

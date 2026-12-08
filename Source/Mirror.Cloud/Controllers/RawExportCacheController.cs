@@ -19,9 +19,9 @@ public partial class CloudApiController
      *
      * ?nocache=true, or Cache-Control: no-cache, asks around it, for testing an exporter change
      * without restarting the app. */
-    private string? RawCacheKey(bool raw, string path, string? exportName, string? exportType, bool? metadata, bool? save)
+    private string? RawCacheKey(bool raw, string path, string? exportName, string? exportType, bool? metadata, bool? save, int? exportIndex = null)
     {
-        if (!raw || !string.IsNullOrEmpty(exportName) || !string.IsNullOrEmpty(exportType) || metadata is true || save is true) return null;
+        if (!raw || !string.IsNullOrEmpty(exportName) || !string.IsNullOrEmpty(exportType) || exportIndex is not null || metadata is true || save is true) return null;
 
         if (Request.Query.TryGetValue("nocache", out var bypass) && bypass.ToString() is "true" or "1") return null;
         if (Request.Headers.CacheControl.ToString().Contains("no-cache", StringComparison.OrdinalIgnoreCase)) return null;

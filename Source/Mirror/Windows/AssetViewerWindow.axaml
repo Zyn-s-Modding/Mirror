@@ -1,0 +1,451 @@
+<Window
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:windowModels="clr-namespace:Mirror.WindowModels"
+    xmlns:window="clr-namespace:Mirror.Controls.Window"
+    xmlns:controls="clr-namespace:Mirror.Controls"
+    xmlns:graph="clr-namespace:Mirror.Controls.Graph"
+    xmlns:graphs="clr-namespace:Mirror.Models.Graphs"
+    xmlns:fluent="clr-namespace:Mirror.Controls.Icons;assembly=Mirror"
+    xmlns:edit="https://github.com/avaloniaui/avaloniaedit"
+
+    x:Class="Mirror.Windows.AssetViewerWindow"
+    x:DataType="windowModels:AssetViewerWindowModel"
+
+    Title="{Binding Title}"
+
+    Width="1440" Height="900"
+    MinWidth="860" MinHeight="540"
+
+    mc:Ignorable="d"
+    d:DesignWidth="1440"
+    d:DesignHeight="900">
+
+    <Window.Styles>
+        <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml"/>
+
+        <!-- Surfaces, the same as the asset browser's cards -->
+        <Style Selector="Border.Card">
+            <Setter Property="Background" Value="{DynamicResource ProfileCardBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ProfileCardBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+
+        <Style Selector="TextBlock.CardTitle">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="LetterSpacing" Value="0.6"/>
+            <Setter Property="Foreground" Value="#8d8d94"/>
+        </Style>
+
+        <Style Selector="TextBlock.Muted">
+            <Setter Property="Foreground" Value="{DynamicResource ProfileCardLastUsedForeground}"/>
+        </Style>
+
+        <!-- The view switch: two segments in one pill, the chosen one lifted -->
+        <Style Selector="Border.Segments">
+            <Setter Property="Background" Value="#0e0e10"/>
+            <Setter Property="BorderBrush" Value="#232428"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="4"/>
+        </Style>
+
+        <Style Selector="Button.Segment">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="16 0"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="#8d8d94"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15"/>
+                    <BrushTransition Property="Foreground" Duration="0:0:0.15"/>
+                </Transitions>
+            </Setter>
+        </Style>
+
+        <Style Selector="Button.Segment:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#16161a"/>
+            <Setter Property="Foreground" Value="#d6d6dc"/>
+        </Style>
+
+        <Style Selector="Button.Segment.active">
+            <Setter Property="Background" Value="#1f1f24"/>
+            <Setter Property="BorderBrush" Value="#313138"/>
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+
+        <Style Selector="Button.Segment.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1f1f24"/>
+            <Setter Property="BorderBrush" Value="#313138"/>
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+
+        <Style Selector="Button.Segment:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#3d3d44"/>
+        </Style>
+
+        <Style Selector="Border.Pill">
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="8 3"/>
+            <Setter Property="Background" Value="#1f1f23"/>
+            <Setter Property="BorderBrush" Value="#313138"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style Selector="Border.Pill > TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="#9ea5ae"/>
+        </Style>
+
+        <Style Selector="Border.Pill.accent">
+            <Setter Property="Background" Value="#16233a"/>
+            <Setter Property="BorderBrush" Value="#2f5f9e"/>
+        </Style>
+
+        <Style Selector="Border.Pill.accent > TextBlock">
+            <Setter Property="Foreground" Value="#8fbaff"/>
+        </Style>
+
+        <Style Selector="Button.BarAction">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style Selector="Button.Ghost">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="12 0"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Background" Value="#1a1a1d"/>
+            <Setter Property="BorderBrush" Value="#2c2c31"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Sidebar rows: a graph, the events in it, and the graphs inside it -->
+        <Style Selector="Button.GraphRow">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="10 0"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+
+        <Style Selector="Button.GraphRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#17171b"/>
+        </Style>
+
+        <Style Selector="Button.GraphRow.selected /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1b2230"/>
+        </Style>
+
+        <Style Selector="Button.GraphRow.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#202938"/>
+        </Style>
+
+        <Style Selector="Button.GraphRow fluent|FluentIcon.RowGlyph">
+            <Setter Property="Foreground" Value="#7d8594"/>
+        </Style>
+
+        <Style Selector="Button.GraphRow.selected fluent|FluentIcon.RowGlyph">
+            <Setter Property="Foreground" Value="#5a9dff"/>
+        </Style>
+
+        <Style Selector="Button.GraphRow.selected TextBlock.RowName">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <Style Selector="Button.EventRow">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="8 0"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="#b9bcc4"/>
+        </Style>
+
+        <Style Selector="Button.EventRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#17171b"/>
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+
+        <!-- Floating chips over the graph -->
+        <Style Selector="Border.Overlay">
+            <Setter Property="Background" Value="#E6101012"/>
+            <Setter Property="BorderBrush" Value="#26262b"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="11"/>
+        </Style>
+
+        <Style Selector=":is(Control).Breathe">
+            <Style.Animations>
+                <Animation Duration="0:0:1.2" IterationCount="Infinite" PlaybackDirection="Alternate" Easing="SineEaseInOut">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="0.25"/>
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="1.0"/>
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+
+        <Style Selector="edit|TextEditor">
+            <Setter Property="FontFamily" Value="Cascadia Mono,JetBrains Mono,Consolas,Menlo,monospace"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="#c8ccd2"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+    </Window.Styles>
+
+    <Window.DataTemplates>
+        <!-- One graph in the sidebar, then what to jump to in it, then the graphs nested in it -->
+        <DataTemplate DataType="graphs:GraphEntry">
+            <StackPanel Spacing="1">
+                <Button Classes="GraphRow"
+                        Classes.selected="{Binding IsSelected}"
+                        Command="{Binding $parent[Window].((windowModels:AssetViewerWindowModel)DataContext).SelectGraphCommand}"
+                        CommandParameter="{Binding}"
+                        ToolTip.Tip="{Binding Name}">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <fluent:FluentIcon Grid.Column="0" Classes="RowGlyph" Icon="{Binding Glyph}" FontSize="15" Margin="0 0 10 0" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Classes="RowName" Text="{Binding Name}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="2" Text="{Binding Detail}" FontSize="11" Classes="Muted" Margin="8 0 0 0" VerticalAlignment="Center" MaxWidth="90" TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                </Button>
+
+                <ItemsControl ItemsSource="{Binding Bookmarks}" IsVisible="{Binding HasBookmarks}" Margin="22 0 0 4">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="graphs:GraphBookmark">
+                            <Button Classes="EventRow"
+                                    Command="{Binding $parent[Window].((windowModels:AssetViewerWindowModel)DataContext).JumpToCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="Jump to this event">
+                                <Grid ColumnDefinitions="Auto,*">
+                                    <Border Grid.Column="0" Width="8" Height="8" Margin="2 0 10 0" Background="#e5484d" CornerRadius="2" RenderTransform="rotate(45deg)" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <ItemsControl ItemsSource="{Binding Children}" IsVisible="{Binding HasChildren}" Margin="16 0 0 0"/>
+            </StackPanel>
+        </DataTemplate>
+    </Window.DataTemplates>
+
+    <Grid Margin="{Binding $parent[Window].OffScreenMargin}" RowDefinitions="Auto,*">
+        <!-- Top bar: what the asset is, and which view of it -->
+        <Grid Grid.Row="0" Height="{DynamicResource TitleBarHeight}">
+            <window:BaseTitleBar ShowIcon="True">
+                <window:BaseTitleBar.LeftItems>
+                    <TextBlock IsHitTestVisible="False" VerticalAlignment="Center" FontSize="30" Opacity="0.1" Text="/"/>
+
+                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <StackPanel VerticalAlignment="Center" Spacing="1">
+                            <TextBlock Text="{Binding Name}" FontSize="17" FontWeight="DemiBold" MaxWidth="380" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding Folder}" FontSize="11.5" Classes="Muted" MaxWidth="380" TextTrimming="LeadingCharacterEllipsis"/>
+                        </StackPanel>
+
+                        <Border Classes="Pill accent" IsVisible="{Binding HasClass}" MaxWidth="220">
+                            <TextBlock Text="{Binding KindLabel}" TextTrimming="CharacterEllipsis"/>
+                        </Border>
+                    </StackPanel>
+                </window:BaseTitleBar.LeftItems>
+
+                <window:BaseTitleBar.MiddleContent>
+                    <Border Classes="Segments" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <Button Classes="Segment" Classes.active="{Binding IsJsonTab}" Command="{Binding ShowJsonCommand}" ToolTip.Tip="Every property, as json">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <fluent:FluentIcon Icon="Braces" FontSize="15" VerticalAlignment="Center"/>
+                                    <TextBlock Text="JSON" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button Classes="Segment" Classes.active="{Binding IsGraphTab}" Command="{Binding ShowGraphCommand}" IsEnabled="{Binding HasGraph}">
+                                <ToolTip.Tip>
+                                    <TextBlock Text="The asset's graphs"/>
+                                </ToolTip.Tip>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <fluent:FluentIcon Icon="Flowchart" FontSize="15" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Graph" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                </window:BaseTitleBar.MiddleContent>
+
+                <window:BaseTitleBar.RightContent>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0 0 6 0">
+                        <TextBlock Text="{Binding ExportsLabel}" FontSize="12.5" Classes="Muted" VerticalAlignment="Center" Margin="0 0 8 0"/>
+
+                        <Button Classes="BarAction" Width="36" Height="34" Command="{Binding CopyPathCommand}" ToolTip.Tip="Copy path">
+                            <fluent:FluentIcon Icon="Copy" FontSize="16"/>
+                        </Button>
+                    </StackPanel>
+                </window:BaseTitleBar.RightContent>
+            </window:BaseTitleBar>
+        </Grid>
+
+        <Grid Grid.Row="1" Margin="14 0 14 14">
+            <!-- Reading -->
+            <StackPanel IsVisible="{Binding IsLoading}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+                <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+                    <Ellipse Width="8" Height="8" Fill="#5a9dff" Classes="Breathe" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Name, StringFormat='Reading {0}…'}" FontSize="15" FontWeight="SemiBold"/>
+                </StackPanel>
+                <TextBlock Text="With its editor data, where the build ships it" FontSize="12.5" Classes="Muted" HorizontalAlignment="Center"/>
+            </StackPanel>
+
+            <!-- Couldn't be read -->
+            <StackPanel IsVisible="{Binding HasError}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" MaxWidth="520">
+                <fluent:FluentIcon Icon="DocumentDismiss" FontSize="34" Foreground="#ef6c6c" HorizontalAlignment="Center"/>
+                <TextBlock Text="Couldn't read this asset" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                <TextBlock Text="{Binding Error}" FontSize="12.5" Classes="Muted" TextWrapping="Wrap" TextAlignment="Center"/>
+            </StackPanel>
+
+            <!-- Json -->
+            <Border Classes="Card" IsVisible="{Binding ShowJsonView}">
+                <Grid RowDefinitions="Auto,*">
+                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="16 12 10 8">
+                        <TextBlock Grid.Column="0" Classes="CardTitle" Text="PROPERTIES" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding SizeLabel}" FontSize="12" Classes="Muted" Margin="12 0 0 0" VerticalAlignment="Center"/>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="⌘F / Ctrl+F to find" FontSize="12" Classes="Muted" VerticalAlignment="Center" Margin="0 0 6 0"/>
+                            <Button Classes="Ghost" Command="{Binding CopyJsonCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <fluent:FluentIcon Icon="Copy" FontSize="14" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Copy json" FontSize="12.5" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Grid.Row="1" Background="#0b0b0d" BorderBrush="#1c1c20" BorderThickness="0 1 0 0">
+                        <edit:TextEditor x:Name="JsonView" Padding="6 6 0 0"/>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- Graph -->
+            <Grid IsVisible="{Binding ShowGraphView}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Sidebar -->
+                <Border Grid.Column="0" Classes="Card" Width="272" Margin="0 0 12 0" IsVisible="{Binding ShowSidebar}">
+                    <Grid RowDefinitions="Auto,*">
+                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="16 14 12 6">
+                            <TextBlock Grid.Column="0" Classes="CardTitle" Text="MY GRAPHS" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl ItemsSource="{Binding Sections}" Margin="6 0 6 10">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="graphs:GraphSection">
+                                        <StackPanel Spacing="2" Margin="0 8 0 4">
+                                            <TextBlock Classes="CardTitle" Text="{Binding Title}" FontSize="10.5" Margin="10 0 0 4" Opacity="0.85"/>
+                                            <ItemsControl ItemsSource="{Binding Entries}"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <!-- The graph itself -->
+                <Border Grid.Column="1" Classes="Card" Background="#09090b">
+                    <Panel>
+                        <graph:GraphCanvas x:Name="Canvas" Graph="{Binding SelectedGraphData}"/>
+
+                        <!-- Which graph, top left -->
+                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="14" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            <Border Classes="Overlay" Padding="12 7" IsHitTestVisible="False">
+                                <StackPanel Orientation="Horizontal" Spacing="9">
+                                    <fluent:FluentIcon Icon="{Binding SelectedGraphGlyph}" FontSize="15" Foreground="#5a9dff" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding SelectedGraphName}" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding SelectedGraphDetail}" FontSize="12" Classes="Muted" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Classes="Overlay" Padding="12 7" IsVisible="{Binding HasNotice}" MaxWidth="460" IsHitTestVisible="False">
+                                <Grid ColumnDefinitions="Auto,*">
+                                    <fluent:FluentIcon Grid.Column="0" Icon="Info" FontSize="14" Foreground="#e0b341" VerticalAlignment="Center" Margin="0 0 8 0"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding NoticeText}" FontSize="12" Foreground="#c9b27a" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- The node picked, bottom left -->
+                        <Border Classes="Overlay" Padding="12 8" Margin="14" HorizontalAlignment="Left" VerticalAlignment="Bottom" IsVisible="{Binding HasSelectedNode}" IsHitTestVisible="False">
+                            <StackPanel Spacing="1">
+                                <TextBlock Text="{Binding SelectedNodeTitle}" FontSize="13" FontWeight="SemiBold" MaxWidth="420" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding SelectedNodeDetail}" FontSize="11.5" Classes="Muted"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- View controls, bottom right -->
+                        <Border Classes="Overlay" Padding="4" Margin="14" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                <Button Classes="BarAction" Width="32" Height="30" Click="ZoomOut" ToolTip.Tip="Zoom out">
+                                    <fluent:FluentIcon Icon="ZoomOut" FontSize="15"/>
+                                </Button>
+                                <Button Classes="BarAction" Height="30" MinWidth="58" Padding="8 0" Click="ResetZoom" ToolTip.Tip="Zoom 1:1">
+                                    <TextBlock Text="{Binding ZoomLabel}" FontSize="12" FontWeight="SemiBold" Foreground="#c8ccd2"/>
+                                </Button>
+                                <Button Classes="BarAction" Width="32" Height="30" Click="ZoomIn" ToolTip.Tip="Zoom in">
+                                    <fluent:FluentIcon Icon="ZoomIn" FontSize="15"/>
+                                </Button>
+                                <Border Width="1" Height="18" Margin="4 0" Background="#26262b"/>
+                                <Button Classes="BarAction" Width="32" Height="30" Click="FitGraph" ToolTip.Tip="Fit the graph (Home)">
+                                    <fluent:FluentIcon Icon="ZoomFit" FontSize="15"/>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </Panel>
+                </Border>
+            </Grid>
+
+            <!-- A moment's word, bottom centre -->
+            <Border Classes="Overlay" Padding="14 8" Margin="0 0 0 18" HorizontalAlignment="Center" VerticalAlignment="Bottom" IsVisible="{Binding HasToast}" IsHitTestVisible="False">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <fluent:FluentIcon Icon="Checkmark" FontSize="14" Foreground="#5fcf80" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding Toast}" FontSize="12.5" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

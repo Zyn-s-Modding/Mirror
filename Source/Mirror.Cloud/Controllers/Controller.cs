@@ -285,7 +285,7 @@ public partial class CloudApiController : ControllerBase
 
     /* Normal Export */
     [HttpGet("export")]
-    public ActionResult GetExport(bool raw, string? path, string? export_name, string? export_type, bool? metadata, bool? save)
+    public ActionResult GetExport(bool raw, string? path, string? export_name, string? export_type, bool? metadata, bool? save, int? export_index)
     {
         if (!IsBaseProfileReady || path is null) return NotInitializedResponse;
 
@@ -309,7 +309,7 @@ public partial class CloudApiController : ControllerBase
 
         /* Answered already, see RawExportCache. Asked before the package is read, since reading it
          * is half of what keeping the answer saves. */
-        var rawCacheKey = RawCacheKey(raw, path, export_name, export_type, metadata, save);
+        var rawCacheKey = RawCacheKey(raw, path, export_name, export_type, metadata, save, export_index);
         if (rawCacheKey is not null && RawExportCache.TryGet(rawCacheKey) is { } rawCached)
         {
             /* Still counts as the build being used, so the idle sweep does not let it go */
@@ -365,6 +365,27 @@ public partial class CloudApiController : ControllerBase
                             ]
                         });
                     }
+                }
+            }
+
+            /* One export by where it sits in the package, which is the number after the dot in an
+             * ObjectPath. A name is not enough to tell exports apart: every landscape proxy in a
+             * cell keeps its own heightmap and every one of them is called Heightmap_1, so asking by
+             * name hands back whichever came last. */
+            if (export_index is { } index)
+            {
+                if (package.GetExport(index) is not { } indexed) return NotFoundResponse;
+
+                localObject = indexed;
+
+                if (raw)
+                {
+                    return new JsonResult(new
+                    {
+                        exports = (object[])[
+                            localObject
+                        ]
+                    });
                 }
             }
 
@@ -600,46 +621,7 @@ public partial class CloudApiController : ControllerBase
     {
         try
         {
-            // Keep the package selected by the caller when the same path exists in multiple containers.
-            var cooked = package ?? provider.LoadPackage(path);
-            var serializer = JsonSerializer.Create(ExportSerializerSettings);
-            var finalExports = PackageExports.Serialize(cooked.GetExports(), serializer);
-
-            /* Only the companion's own exports are read with the editor's layout.
-             *
-             * A package reads its mappings each time an export is deserialized, not once when it is
-             * opened, so everything deserialized inside this scope takes the editor schema. The
-             * companion's exports are all read here, inside it; turning them into json happens after
-             * it, so a package the json reaches for (the textures a material names) is read the way
-             * the game wrote it rather than with editor-only properties it does not have. The override
-             * is an AsyncLocal, so no other request ever saw it.
-             *
-             * The companion is opened before the override goes on. A package opened while it is on is
-             * one being reached for, and the provider gives that one the cooked mappings for good
-             * (BaseProvider.LoadPackage), which also covers what is loaded while an export is still
-             * being read.
-             *
-             * Read one export at a time so the ones whose read went wrong are known (CompanionRead),
-             * and merged knowing whether this build's editor layout is known at all. Without it a
-             * companion's runtime objects are numbered against the game's short list and only its
-             * editor-only objects are worth taking (PackageExports.Merge). */
-            CompanionRead? editorRead = null;
-
-            if (FindEditorCompanion(path, provider) is { } companion)
-            {
-                using (provider.UseMappings(EditorSchemaFor(provider)))
-                {
-                    editorRead = CompanionRead.Of(companion);
-                }
-            }
-
-            if (editorRead is not null)
-            {
-                PackageExports.Merge(finalExports, editorRead.Exports, cooked.Name, serializer,
-                    editorRead.Failed, EditorLayoutKnownFor(provider), GameData.For(provider).CompanionMerge);
-            }
-
-            var answer = new JObject { ["exports"] = finalExports };
+            var answer = new JObject { ["exports"] = ReadPackageExports(path, provider, package) };
 
             /* Written straight from the tree rather than turned into text and read back by the
              * binary middleware: the indented text is the slow half of a json answer */
@@ -663,6 +645,59 @@ public partial class CloudApiController : ControllerBase
             return NotFoundResponse;
         }
     }
+
+    /* Every export of a package as json, the cooked package with its editor companion merged in:
+     * what the raw export endpoint answers with, and what the app's own asset viewer shows. Being a
+     * member of this class is also what makes sure the readers registered in its static constructor
+     * (graph node pins among them) are in place before anything is read. */
+    public static JArray ReadPackageExports(string path, BaseProvider provider, IPackage? package = null)
+    {
+        // Keep the package selected by the caller when the same path exists in multiple containers.
+        var cooked = package ?? provider.LoadPackage(path);
+        var serializer = JsonSerializer.Create(ExportSerializerSettings);
+        var finalExports = PackageExports.Serialize(cooked.GetExports(), serializer);
+
+        /* Only the companion's own exports are read with the editor's layout.
+         *
+         * A package reads its mappings each time an export is deserialized, not once when it is
+         * opened, so everything deserialized inside this scope takes the editor schema. The
+         * companion's exports are all read here, inside it; turning them into json happens after
+         * it, so a package the json reaches for (the textures a material names) is read the way
+         * the game wrote it rather than with editor-only properties it does not have. The override
+         * is an AsyncLocal, so no other request ever saw it.
+         *
+         * The companion is opened before the override goes on. A package opened while it is on is
+         * one being reached for, and the provider gives that one the cooked mappings for good
+         * (BaseProvider.LoadPackage), which also covers what is loaded while an export is still
+         * being read.
+         *
+         * Read one export at a time so the ones whose read went wrong are known (CompanionRead),
+         * and merged knowing whether this build's editor layout is known at all. Without it a
+         * companion's runtime objects are numbered against the game's short list and only its
+         * editor-only objects are worth taking (PackageExports.Merge). */
+        CompanionRead? editorRead = null;
+
+        if (FindEditorCompanion(path, provider) is { } companion)
+        {
+            using (provider.UseMappings(EditorSchemaFor(provider)))
+            {
+                editorRead = CompanionRead.Of(companion);
+            }
+        }
+
+        if (editorRead is not null)
+        {
+            PackageExports.Merge(finalExports, editorRead.Exports, cooked.Name, serializer,
+                editorRead.Failed, EditorLayoutKnownFor(provider), GameData.For(provider).CompanionMerge);
+        }
+
+        return finalExports;
+    }
+
+    /* The editor's own type layout for a provider's profile, where one is known: the reflected
+     * properties of editor-only classes, in the order the editor declares them */
+    public static TypeMappings? EditorTypesFor(BaseProvider provider) =>
+        ProfileOwning(provider) is { HasEditorLayout: true, EditorMappings: { } mappings } ? mappings.MappingsForGame : null;
 
     private static IPackage? FindEditorCompanion(string path, BaseProvider provider)
     {
