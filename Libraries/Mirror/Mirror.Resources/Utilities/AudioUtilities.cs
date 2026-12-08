@@ -144,6 +144,8 @@ public static class AudioUtilities
 
         var extension = Path.GetExtension(sourcePath).TrimStart('.').ToLowerInvariant();
 
+        if (extension == "opus" && TryUe4OpusToWav(sourcePath, out wavPath)) return true;
+
         var decoder = FindDecoder(extension);
         if (decoder is null)
         {
@@ -265,6 +267,80 @@ public static class AudioUtilities
             return false;
         }
 
+        wavPath = target;
+        return true;
+    }
+
+    public static bool TryUe4OpusToWav(string sourcePath, out string wavPath)
+    {
+        wavPath = string.Empty;
+        if (!File.Exists(sourcePath)) return false;
+
+        var data = File.ReadAllBytes(sourcePath);
+        if (data.Length < 17 || !data.AsSpan(0, 8).SequenceEqual("UE4OPUS\0"u8)) return false;
+
+        var sampleRate = BitConverter.ToUInt16(data, 8);
+        var trueSampleCount = BitConverter.ToUInt32(data, 10);
+        var channels = data[14];
+        var frames = BitConverter.ToUInt16(data, 15);
+        if (channels is < 1 or > 2 || sampleRate == 0) return false;
+
+        var target = Path.ChangeExtension(sourcePath, ".wav");
+        try
+        {
+            var decoder = Concentus.OpusCodecFactory.CreateDecoder(sampleRate, channels);
+            var maxFrame = sampleRate * 120 / 1000;
+            var pcm = new short[maxFrame * channels];
+            var totalSamples = (long) trueSampleCount * channels;
+
+            using var output = new FileStream(target, FileMode.Create, FileAccess.Write);
+            using var writer = new BinaryWriter(output);
+
+            writer.Write("RIFF"u8);
+            writer.Write(0);
+            writer.Write("WAVE"u8);
+            writer.Write("fmt "u8);
+            writer.Write(16);
+            writer.Write((short) 1);
+            writer.Write((short) channels);
+            writer.Write((int) sampleRate);
+            writer.Write(sampleRate * channels * 2);
+            writer.Write((short) (channels * 2));
+            writer.Write((short) 16);
+            writer.Write("data"u8);
+            writer.Write(0);
+
+            long written = 0;
+            var position = 17;
+            for (var frame = 0; frame < frames && position + 2 <= data.Length && written < totalSamples; frame++)
+            {
+                var size = BitConverter.ToUInt16(data, position);
+                position += 2;
+                if (position + size > data.Length) break;
+
+                var decoded = decoder.Decode(data.AsSpan(position, size), pcm, maxFrame) * channels;
+                position += size;
+
+                var take = (int) Math.Min(decoded, totalSamples - written);
+                for (var i = 0; i < take; i++) writer.Write(pcm[i]);
+                written += take;
+            }
+
+            if (written == 0) throw new InvalidDataException("no frames decoded");
+
+            writer.Seek(4, SeekOrigin.Begin);
+            writer.Write((int) (36 + written * 2));
+            writer.Seek(40, SeekOrigin.Begin);
+            writer.Write((int) (written * 2));
+        }
+        catch (Exception exception)
+        {
+            Log.Warning($"Failed to decode {Path.GetFileName(sourcePath)} as UE4 Opus: {exception.Message}");
+            try { File.Delete(target); } catch { }
+            return false;
+        }
+
+        Log.Information($"Decoded UE4 Opus {Path.GetFileName(sourcePath)} to wav");
         wavPath = target;
         return true;
     }

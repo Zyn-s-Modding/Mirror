@@ -21,6 +21,7 @@
             <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
         </PackageReference>
         <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+        <PackageReference Include="Concentus" Version="2.2.2" />
         <PackageReference Include="EpicManifestParser" Version="2.4.1" />
         <PackageReference Include="FluentAvaloniaUI" Version="2.4.0-preview1" />
         <PackageReference Include="JWT" Version="11.0.0-beta3" />
