@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -16,6 +17,8 @@ using CommunityToolkit.Mvvm.Input;
 using CUE4Parse.MappingsProvider;
 using CUE4Parse.UE4.AssetRegistry;
 using CUE4Parse.UE4.AssetRegistry.Objects;
+using CUE4Parse.UE4.Objects.Core.Misc;
+using CUE4Parse.UE4.Objects.Core.Serialization;
 using CUE4Parse.UE4.Versions;
 using CUE4Parse.UE4.VirtualFileSystem;
 
@@ -273,6 +276,27 @@ public class Profile : BaseProfileDisplay
     
     public void UpdateStatus(string status) => MainWM.UpdateStatus(status);
     
+    private FCustomVersionContainer? ResolveCustomVersions()
+    {
+        if (CustomVersions.Count == 0) return null;
+
+        var versions = new List<FCustomVersion>();
+        foreach (var (name, value) in CustomVersions)
+        {
+            var type = typeof(VersionContainer).Assembly.GetType($"CUE4Parse.UE4.Versions.{name}");
+            if (type?.GetField("GUID", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) is not FGuid guid)
+            {
+                Log.Warning($"{Name}: no custom version named {name}, left as the engine version implies");
+                continue;
+            }
+
+            versions.Add(new FCustomVersion(guid, value));
+            Log.Information($"Reading {Name} with {name} at {value}, over what {Version} implies");
+        }
+
+        return versions.Count > 0 ? new FCustomVersionContainer(versions) : null;
+    }
+
     private async Task InitializeProvider()
     {
         if (ArchiveDirectory.Length != 0)
@@ -290,7 +314,7 @@ public class Profile : BaseProfileDisplay
                 Log.Information($"Reading {Name} at package version {PackageVersionUE5}, over what {Version} implies");
             }
 
-            Provider = new BaseProvider(ArchiveDirectory, new VersionContainer(Version, TexturePlatform, packageVersion));
+            Provider = new BaseProvider(ArchiveDirectory, new VersionContainer(Version, TexturePlatform, packageVersion, ResolveCustomVersions()));
         }
         
         var onDemandPlugin = Plugins.OfType<IOnDemandPlugin>().FirstOrDefault();
@@ -691,6 +715,7 @@ public class Profile : BaseProfileDisplay
             Encryption = Encryption.Clone(),
             Version = Version,
             PackageVersionUE5 = PackageVersionUE5,
+            CustomVersions = new Dictionary<string, int>(CustomVersions),
             FileName = FileName,
             AutoDetectedGameId = AutoDetectedGameId,
             PakFileEntries = [..PakFileEntries],
@@ -724,6 +749,7 @@ public class Profile : BaseProfileDisplay
         Encryption = other.Encryption;
         Version = other.Version;
         PackageVersionUE5 = other.PackageVersionUE5;
+        CustomVersions = new Dictionary<string, int>(other.CustomVersions);
         FileName = other.FileName;
         AutoDetectedGameId = other.AutoDetectedGameId;
         PakFileEntries = new List<BasePakFileEntry>(other.PakFileEntries);

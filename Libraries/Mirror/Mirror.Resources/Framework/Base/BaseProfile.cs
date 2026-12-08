@@ -133,6 +133,8 @@ public partial class BaseProfile : ObservableValidator
      * version the game implies. */
     [ObservableProperty] private int _packageVersionUE5;
 
+    [ObservableProperty] private Dictionary<string, int> _customVersions = new();
+
     [ObservableProperty] private ETexturePlatform _texturePlatform = ETexturePlatform.DesktopMobile;
     
     [ObservableProperty] private EAudioFormatType _audioFormat = EAudioFormatType.Decompressed;
