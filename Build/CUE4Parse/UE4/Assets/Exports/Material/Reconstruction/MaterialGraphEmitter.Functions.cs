@@ -105,16 +105,37 @@ public sealed partial class MaterialGraphEmitter
             }
         }
 
-        var best = candidates.GroupBy(c => c.Root.Id).Select(g => g.OrderByDescending(c => c.Ops).ThenBy(c => c.Pattern.Variant).First());
-        foreach (var c in best.OrderByDescending(c => c.Ops))
+        /* A function that works lane by lane matches each lane of its result with any of its own, so
+         * every candidate as good as a root's best is kept, and the root takes the one that joins a call
+         * already holding the other lanes */
+        var best = candidates.GroupBy(c => c.Root.Id).Select(g =>
         {
-            /* A lane that reads the same in two variants of one function (one with an input held at its
-             * default, one without) belongs to the same call whichever of them it was found with */
-            var call = _calls.FirstOrDefault(k => SameLane(k.Pattern, c.Pattern, c.Output, c.Lane) && k.Binding.CompatibleWith(c.Binding)
-                && (!k.Outputs.TryGetValue(c.Output, out var used) || !used.ContainsKey(c.Lane) || used[c.Lane] == c.Root)
-                && !Feeds(k.Binding.Values.Values, [c.Root]) && !Feeds(c.Binding.Values.Values, k.Outputs.Values.SelectMany(o => o.Values)));
+            var top = g.Max(c => c.Ops);
+            return g.Where(c => c.Ops == top).OrderBy(c => c.Pattern.Variant).ThenBy(c => c.Lane).ToList();
+        });
+        foreach (var tied in best.OrderByDescending(t => t[0].Ops).ThenBy(t => t[0].Root.Id))
+        {
+            FunctionCall? Joinable((FunctionPattern Pattern, int Output, int Lane, Sx Root, FunctionBinding Binding, int Ops) c)
+                /* A lane that reads the same in two variants of one function (one with an input held at its
+                 * default, one without) belongs to the same call whichever of them it was found with */
+                => _calls.FirstOrDefault(k => SameLane(k.Pattern, c.Pattern, c.Output, c.Lane) && k.Binding.CompatibleWith(c.Binding)
+                    && (!k.Outputs.TryGetValue(c.Output, out var used) || !used.ContainsKey(c.Lane) || used[c.Lane] == c.Root)
+                    && !Feeds(k.Binding.Values.Values, [c.Root]) && !Feeds(c.Binding.Values.Values, k.Outputs.Values.SelectMany(o => o.Values))
+                    && !Loops(k, k.Binding.Values.Values.Concat(c.Binding.Values.Values), k.Outputs.Values.SelectMany(o => o.Values).Append(c.Root)));
+            var c = tied[0];
+            var call = Joinable(c);
+            foreach (var other in tied)
+            {
+                if (call != null) break;
+                if (Joinable(other) is { } found)
+                {
+                    c = other;
+                    call = found;
+                }
+            }
             if (call == null)
             {
+                if (Loops(null, c.Binding.Values.Values, [c.Root])) continue;
                 call = new FunctionCall { Pattern = c.Pattern, Binding = c.Binding.Clone() };
                 _calls.Add(call);
             }
@@ -135,6 +156,16 @@ public sealed partial class MaterialGraphEmitter
             foreach (var (output, lanes) in call.Outputs)
                 foreach (var (lane, root) in lanes)
                     _callRoots[root.Id] = (call, output, lane);
+    }
+
+    /* Nor can two calls each take in what comes out of the other */
+    private bool Loops(FunctionCall? call, IEnumerable<Sx> inputs, IEnumerable<Sx> outputs)
+    {
+        var ins = inputs.ToList();
+        var outs = outputs.ToList();
+        return _calls.Any(other => other != call
+            && Feeds(ins, other.Outputs.Values.SelectMany(o => o.Values))
+            && Feeds(other.Binding.Values.Values, outs));
     }
 
     /* One call can't take in what comes out of it, so a lane computed from another lane's result is
@@ -171,6 +202,13 @@ public sealed partial class MaterialGraphEmitter
 
     private string? Semantic(Sx t)
     {
+        if (_nativeRoots.TryGetValue(t.Id, out var native))
+            return native.Kind switch
+            {
+                NativeKind.PixelNormal => $"pnormal.{native.Lane}",
+                NativeKind.CameraVector => $"camvec.{native.Lane}",
+                _ => null
+            };
         switch (t.Kind)
         {
             case SxKind.Leaf when t.Op == "in":

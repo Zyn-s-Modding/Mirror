@@ -185,11 +185,18 @@ public sealed partial class MaterialGraphEmitter
             return;
         }
 
-        var byName = new Dictionary<string, Expression>(StringComparer.OrdinalIgnoreCase);
+        var byName = new Dictionary<string, List<Expression>>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in _expressions)
             if (e.Properties["ParameterName"] is JValue { Type: JTokenType.String } name)
-                byName.TryAdd((string) name!, e);
+            {
+                if (!byName.TryGetValue((string) name!, out var nodes)) byName[(string) name!] = nodes = [];
+                nodes.Add(e);
+            }
         if (byName.Count == 0) return;
+
+        /* A parameter rebuilt as several nodes is one parameter, so each of them is in its group; the
+         * GUID goes to one node per cooked expression, as two nodes can't share one */
+        var unclaimed = byName.ToDictionary(kv => kv.Key, kv => new Queue<Expression>(kv.Value), StringComparer.OrdinalIgnoreCase);
 
         foreach (var index in list)
         {
@@ -207,15 +214,21 @@ public sealed partial class MaterialGraphEmitter
             }
 
             if (cooked?["ParameterName"] is not JValue { Type: JTokenType.String } parameter) continue;
-            if (!byName.Remove((string) parameter!, out var rebuilt)) continue;
+            if (!byName.TryGetValue((string) parameter!, out var nodes)) continue;
 
-            foreach (var field in CookedIdentity)
-                if (cooked[field] is { } value)
-                    rebuilt.Properties[field] = value.DeepClone();
+            if (unclaimed[(string) parameter!].TryDequeue(out var owner) && cooked["ExpressionGUID"] is { } guid)
+                owner.Properties["ExpressionGUID"] = guid.DeepClone();
 
-            foreach (var field in CookedFallback)
-                if (cooked[field] is { } value && rebuilt.Properties[field] == null)
-                    rebuilt.Properties[field] = value.DeepClone();
+            foreach (var rebuilt in nodes)
+            {
+                foreach (var field in CookedIdentity)
+                    if (field != "ExpressionGUID" && cooked[field] is { } value && rebuilt.Properties[field] == null)
+                        rebuilt.Properties[field] = value.DeepClone();
+
+                foreach (var field in CookedFallback)
+                    if (cooked[field] is { } value && rebuilt.Properties[field] == null)
+                        rebuilt.Properties[field] = value.DeepClone();
+            }
         }
     }
 

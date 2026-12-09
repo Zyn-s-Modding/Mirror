@@ -622,6 +622,14 @@ public sealed partial class MaterialGraphEmitter
         /* A wider output only goes in as it is against a scalar, which leaves the width alone */
         if (a.Exact != null && b.Components != 1) a = Strict(a);
         if (b.Exact != null && a.Components != 1) b = Strict(b);
+
+        /* Two vectors of different widths were truncated to the narrower by the shader compiler, where a
+         * node refuses them */
+        if (a.Components > 1 && b.Components > 1 && a.Components != b.Components)
+        {
+            if (a.Components > b.Components) a = MaskRange(a, b.Components);
+            else b = MaskRange(b, a.Components);
+        }
         var loose = a.Exact != null || b.Exact != null;
 
         return Keyed($"{type}:{a.Node}:{a.Output}:{b.Node}:{b.Output}{(loose ? ":loose" : "")}", () =>
@@ -870,7 +878,7 @@ public sealed partial class MaterialGraphEmitter
         {
             case MaterialShaderBinder.MaterialCategory:
                 if (_buffer.TryGetValue(x.A, out var entry))
-                    return Mask(Preshader(entry.Node), entry.Component);
+                    return PreshaderLane(entry.Node, entry.Component);
                 Warnings.Add($"material buffer offset {x.A} has no preshader slot");
                 return Constant(0);
             case "in":
@@ -1197,6 +1205,24 @@ public sealed partial class MaterialGraphEmitter
         return component >= 0 ? Mask(node, component) : node;
     }
 
+    /* One lane of a preshader value, followed through swizzles and appends to the lane it comes from,
+     * so a read of it is that channel of what was swizzled rather than a lane of the whole vector */
+    private Value PreshaderLane(PreshaderNode node, int component)
+    {
+        switch (node)
+        {
+            case PreshaderSwizzle swizzle when swizzle.Indices.Length > 0:
+                return PreshaderLane(swizzle.Source, swizzle.Indices[Math.Clamp(component, 0, swizzle.Indices.Length - 1)]);
+            case PreshaderOperation { Opcode: EPreshaderOpcode.AppendVector } append when append.Arguments.Length == 2 && _pins.IsLegacy:
+            {
+                var first = append.Arguments[0];
+                return component < first.NumComponents ? PreshaderLane(first, component) : PreshaderLane(append.Arguments[1], component - first.NumComponents);
+            }
+            default:
+                return Mask(Preshader(node), component);
+        }
+    }
+
     private Value Preshader(PreshaderNode node)
     {
         if (_preshaderMemo.TryGetValue(node, out var v)) return v;
@@ -1260,6 +1286,12 @@ public sealed partial class MaterialGraphEmitter
     private Value PreshaderOp(PreshaderOperation op)
     {
         var args = op.Arguments.Select(Preshader).ToArray();
+        /* A legacy swizzle of one channel is that channel four times over, of which the operation reads
+         * only as many lanes as it is wide */
+        var width = op.NumComponents;
+        if (width > 0 && op.Opcode is not (EPreshaderOpcode.Dot or EPreshaderOpcode.Cross or EPreshaderOpcode.Length or EPreshaderOpcode.Normalize or EPreshaderOpcode.AppendVector))
+            for (var i = 0; i < args.Length; i++)
+                if (args[i].Components > width && args[i].Components > 1) args[i] = MaskRange(args[i], width);
         Value A(int i) => args[i];
         switch (op.Opcode)
         {
@@ -1308,7 +1340,11 @@ public sealed partial class MaterialGraphEmitter
             case EPreshaderOpcode.Exp: return _pins.IsLegacy ? Pow(2.7182818f, A(0)) : Unary("Exponential", A(0));
             case EPreshaderOpcode.Exp2: return Exp2(A(0));
             case EPreshaderOpcode.Neg: return Binary("Multiply", A(0), Constant(-1));
-            case EPreshaderOpcode.AppendVector: return Append(A(0), A(1));
+            case EPreshaderOpcode.AppendVector:
+            {
+                var total = Math.Clamp(width > 0 ? width : 4, A(0).Components + 1, 4);
+                return A(0).Components + A(1).Components > total ? Append(A(0), MaskRange(A(1), total - A(0).Components)) : Append(A(0), A(1));
+            }
         }
         Warnings.Add($"preshader opcode {op.Opcode} emitted as 0");
         return ConstantVector(new float[Math.Max(1, op.NumComponents)]);

@@ -19,13 +19,48 @@ public partial class CloudApiController
 
     private static MaterialFunctionLibrary? FunctionLibraryFor(VersionContainer versions)
     {
-        var directory = EngineDirectory(versions.Game);
-        if (directory is null) return null;
-        return FunctionLibraries.GetOrAdd(directory, d => new Lazy<MaterialFunctionLibrary?>(() =>
+        var engines = new List<(string Directory, EGame Game)>();
+        if (EngineDirectory(versions.Game) is { } directory) engines.Add((directory, versions.Game));
+        if (versions.Game < EGame.GAME_UE5_0 && NearestNewerEngine(versions.Game) is { } newer
+            && !engines.Any(e => e.Directory.Equals(newer.Directory, StringComparison.OrdinalIgnoreCase)))
+            engines.Add(newer);
+        if (engines.Count == 0) return null;
+        return FunctionLibraries.GetOrAdd(string.Join("|", engines.Select(e => e.Directory)), _ => new Lazy<MaterialFunctionLibrary?>(() =>
         {
-            try { return MaterialFunctionLibrary.ForEngine(d, new VersionContainer(versions.Game)); }
+            try { return MaterialFunctionLibrary.ForEngines(engines.Select(e => (e.Directory, new VersionContainer(e.Game)))); }
             catch { return null; }
         })).Value;
+    }
+
+    /* The closest later UE4 engine installed: a game's engine functions are often a later revision
+     * than the stock ones of the version it reports */
+    private static (string Directory, EGame Game)? NearestNewerEngine(EGame game)
+    {
+        var known = KnownEngineDirectories().ToList();
+        var siblings = known.Select(d => Path.GetDirectoryName(d.TrimEnd('\\', '/')))
+            .Where(p => p != null && Directory.Exists(p)).SelectMany(p => Directory.GetDirectories(p!));
+        (string Directory, EGame Game)? best = null;
+        foreach (var directory in known.Concat(siblings).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (EngineGame(directory) is not { } other || other <= game || other >= EGame.GAME_UE5_0) continue;
+            if (best == null || other < best.Value.Game) best = (directory, other);
+        }
+        return best;
+    }
+
+    private static EGame? EngineGame(string directory)
+    {
+        var file = Path.Combine(directory, "Engine", "Build", "Build.version");
+        if (!System.IO.File.Exists(file) || !Directory.Exists(Path.Combine(directory, "Engine", "Content", "Functions"))) return null;
+        try
+        {
+            var json = JObject.Parse(System.IO.File.ReadAllText(file));
+            return Enum.TryParse<EGame>($"GAME_UE{(int?) json["MajorVersion"]}_{(int?) json["MinorVersion"]}", out var game) ? game : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string? EngineDirectory(EGame game)
@@ -48,7 +83,37 @@ public partial class CloudApiController
 
         using var builds = Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\Unreal Engine\Builds");
         if (builds?.GetValue(version) is string build && Directory.Exists(build)) return build;
+
+        foreach (var known in KnownEngineDirectories())
+        {
+            var parent = Path.GetDirectoryName(known.TrimEnd('\\', '/'));
+            if (parent is null) continue;
+            foreach (var folder in new[] { $"UE_{version}", $"UE{version}", version })
+            {
+                var candidate = Path.Combine(parent, folder);
+                if (Directory.Exists(Path.Combine(candidate, "Engine", "Content"))) return candidate;
+            }
+        }
         return null;
+    }
+
+    private static IEnumerable<string> KnownEngineDirectories()
+    {
+        foreach (var root in new[] { Registry.LocalMachine, Registry.CurrentUser })
+        {
+            using var engines = root.OpenSubKey(@"SOFTWARE\EpicGames\Unreal Engine");
+            if (engines is null) continue;
+            foreach (var name in engines.GetSubKeyNames())
+            {
+                using var key = engines.OpenSubKey(name);
+                if (key?.GetValue("InstalledDirectory") is string installed && Directory.Exists(installed)) yield return installed;
+            }
+        }
+
+        using var builds = Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\Unreal Engine\Builds");
+        if (builds is null) yield break;
+        foreach (var name in builds.GetValueNames())
+            if (builds.GetValue(name) is string build && Directory.Exists(build)) yield return build;
     }
 
     [HttpGet("export/material/reconstructed")]

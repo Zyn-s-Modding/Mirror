@@ -118,6 +118,12 @@ public static partial class MaterialPermutationMerger
             unconnected.Add(built);
         }
 
+        /* Every permutation's copy of a parameter came with its GUID; one node keeps it */
+        var guids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in state.Nodes)
+            if (node.Properties["ExpressionGUID"] is JValue { Type: JTokenType.String } guid && !guids.Add((string) guid!))
+                node.Properties.Remove("ExpressionGUID");
+
         Layout(state, roots, unconnected);
         return Serialize(state, pins, materialName, materialPath);
     }
@@ -453,10 +459,16 @@ public static partial class MaterialPermutationMerger
             ["A"] = new JObject { ["Expression"] = Placeholder(a.Node), ["OutputIndex"] = a.Output },
             ["B"] = new JObject { ["Expression"] = Placeholder(b.Node), ["OutputIndex"] = b.Output }
         };
+        if (state.BaseParameters.TryGetValue(chosen, out var baseSwitch))
+            foreach (var field in SwitchIdentity)
+                if (baseSwitch["Properties"]?[field] is { } value)
+                    properties[field] = value.DeepClone();
         var built = Add(state, "MaterialExpressionStaticSwitchParameter", properties);
         state.Memo[key] = (built.Name, 0);
         return (built.Name, 0);
     }
+
+    private static readonly string[] SwitchIdentity = ["ExpressionGUID", "Group", "SortPriority", "Desc"];
 
     private static bool Value(State state, Graph graph, string name)
         => graph.Permutation.Switches.TryGetValue(name, out var v) ? v : state.Defaults.TryGetValue(name, out var d) && d;

@@ -638,7 +638,9 @@ public static class LegacyMaterialShaderMapReader
                 var a = ReadExpression(Ar, format);
                 var b = ReadExpression(Ar, format);
                 var numComponentsA = Ar.Read<int>();
-                return new PreshaderOperation(EPreshaderOpcode.AppendVector, [a, b], Math.Min(4, numComponentsA + b.NumComponents));
+                if (numComponentsA is >= 1 and <= 4 && a.NumComponents > numComponentsA)
+                    a = new PreshaderSwizzle(a, Enumerable.Range(0, numComponentsA).Select(i => (byte) i).ToArray());
+                return new PreshaderOperation(EPreshaderOpcode.AppendVector, [a, b], Math.Min(4, a.NumComponents + b.NumComponents));
             }
             case "ComponentSwizzle":
             {

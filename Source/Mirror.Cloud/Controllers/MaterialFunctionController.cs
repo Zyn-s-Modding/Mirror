@@ -170,7 +170,8 @@ public partial class CloudApiController
             /* Without the game's functions put back, or the function would be looked for in a graph
              * already reading it as a call */
             var graph = ReconstructGraph(provider, material, functions, null, true);
-            if (graph?["exports"] is JArray exports) uses.Add(new FunctionUse { Material = caller, Exports = exports, Calls = calls });
+            if (graph?["exports"] is JArray exports)
+                uses.Add(new FunctionUse { Material = caller, Exports = exports, Calls = calls, Cooked = MaterialFunctionReverser.CookedCalls(callerPackage, mounted) });
         }
 
         var reversed = MaterialFunctionReverser.Reverse(mounted, expressionCount, survivingCalls, survivingTextures, uses);

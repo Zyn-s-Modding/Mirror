@@ -42,8 +42,9 @@ public sealed class MaterialFunctionLibrary
     public const int TextureInput = 0;
     public const int StaticInput = -1;
     public const int UnsupportedInput = -2;
+    public const int FixedTextureKey = 1 << 16;
 
-    private sealed record Mount(string Prefix, IFileProvider Provider, string Root);
+    private sealed record Mount(string Prefix, IFileProvider Provider, string Root, int Engine);
 
     private readonly List<Mount> _mounts;
     private readonly Dictionary<string, MaterialFunctionGraph?> _graphs = new(StringComparer.OrdinalIgnoreCase);
@@ -64,17 +65,27 @@ public sealed class MaterialFunctionLibrary
         ("/InterchangeAssets/", ["Engine", "Plugins", "Interchange", "Assets", "Content"])
     ];
 
-    public static MaterialFunctionLibrary? ForEngine(string engineDirectory, VersionContainer versions)
+    public static MaterialFunctionLibrary? ForEngine(string engineDirectory, VersionContainer versions) => ForEngines([(engineDirectory, versions)]);
+
+    /* The engines are tried in order. A game's engine functions are not always the stock ones of its
+     * version, so every engine's copy of a function is matched against the shaders, the first one's
+     * taken when more than one fits */
+    public static MaterialFunctionLibrary? ForEngines(IEnumerable<(string Directory, VersionContainer Versions)> engines)
     {
         var mounts = new List<Mount>();
-        foreach (var (prefix, folder) in EngineMounts)
+        var index = 0;
+        foreach (var (engineDirectory, versions) in engines)
         {
-            var directory = System.IO.Path.Combine([engineDirectory, ..folder]);
-            if (!Directory.Exists(directory)) continue;
-            var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, versions, StringComparer.OrdinalIgnoreCase);
-            provider.Initialize();
-            provider.Mount();
-            mounts.Add(new Mount(prefix, provider, folder[^1]));
+            foreach (var (prefix, folder) in EngineMounts)
+            {
+                var directory = System.IO.Path.Combine([engineDirectory, ..folder]);
+                if (!Directory.Exists(directory)) continue;
+                var provider = new DefaultFileProvider(directory, SearchOption.AllDirectories, versions, StringComparer.OrdinalIgnoreCase);
+                provider.Initialize();
+                provider.Mount();
+                mounts.Add(new Mount(prefix, provider, folder[^1], index));
+            }
+            index++;
         }
         return mounts.Count == 0 ? null : new MaterialFunctionLibrary(mounts);
     }
@@ -114,17 +125,35 @@ public sealed class MaterialFunctionLibrary
         lock (Sync)
         {
             if (_graphs.TryGetValue(path, out var cached)) return cached;
-            MaterialFunctionGraph? graph = null;
-            try { graph = Load(path); }
-            catch { graph = null; }
+            var graph = Graphs(path).FirstOrDefault();
             _graphs[path] = graph;
             return graph;
         }
     }
 
-    private MaterialFunctionGraph? Load(string path)
+    private readonly Dictionary<string, List<MaterialFunctionGraph>> _allGraphs = new(StringComparer.OrdinalIgnoreCase);
+
+    private List<MaterialFunctionGraph> Graphs(string path)
     {
-        if (MountFor(path) is not { } mount) return null;
+        if (_allGraphs.TryGetValue(path, out var cached)) return cached;
+        var graphs = new List<MaterialFunctionGraph>();
+        foreach (var mount in _mounts.Where(m => path.StartsWith(m.Prefix, StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                if (Load(path, mount) is { } graph) graphs.Add(graph);
+            }
+            catch
+            {
+                /* A copy that does not read is one the other engines stand in for */
+            }
+        }
+        _allGraphs[path] = graphs;
+        return graphs;
+    }
+
+    private MaterialFunctionGraph? Load(string path, Mount mount)
+    {
         var relative = mount.Root + "/" + path[mount.Prefix.Length..] + ".uasset";
         if (!mount.Provider.TryLoadPackage(relative, out var package)) return null;
         var graph = new MaterialFunctionGraph { Path = path, Name = path[(path.LastIndexOf('/') + 1)..] };
@@ -149,7 +178,7 @@ public sealed class MaterialFunctionLibrary
         lock (Sync)
         {
             if (_patterns.TryGetValue(path, out var cached)) return cached;
-            var list = Graph(path) is { } graph ? BuildPatterns(graph) : [];
+            var list = Graphs(path).SelectMany(BuildPatterns).ToList();
             _patterns[path] = list;
             return list;
         }
@@ -520,6 +549,28 @@ public sealed class MaterialFunctionLibrary
             case "Round": return new PValue(Unary("round_ne"));
             case "Truncate": return new PValue(Unary("round_z"));
             case "SquareRoot": return new PValue(Unary("sqrt"));
+            case "Logarithm2": return new PValue(Required(frame, p, "X").Select(x => f.Op("log", x)).ToArray());
+            case "ConstantBiasScale":
+            {
+                var bias = f.Float((float?) p["Bias"] ?? 1);
+                var scale = f.Float((float?) p["Scale"] ?? 0.5f);
+                return new PValue(Required(frame, p, "Input").Select(x => f.Op("mul", f.Op("add", bias, x), scale)).ToArray());
+            }
+            case "SphereMask":
+            {
+                var d = Zip(Required(frame, p, "A"), Required(frame, p, "B"), (a, b) => f.Op("add", a, f.Op("neg", b)));
+                var distance = f.Op("sqrt", f.Dot(d, d));
+                var radius = Input(frame, p, "Radius")?.Lanes;
+                var invRadius = radius is { Length: > 0 }
+                    ? f.Op("div", f.Float(1), f.Op("max", f.Float(0.00001f), radius[0]))
+                    : f.Float(1 / Math.Max(0.00001f, (float?) p["AttenuationRadius"] ?? 256));
+                var hardness = Input(frame, p, "Hardness")?.Lanes;
+                var invHardness = hardness is { Length: > 0 }
+                    ? f.Op("div", f.Float(1), f.Op("max", f.Op("add", f.Float(1), f.Op("neg", hardness[0])), f.Float(0.00001f)))
+                    : f.Float(1 / Math.Max(1 - ((float?) p["HardnessPercent"] ?? 100) * 0.01f, 0.00001f));
+                var normalized = f.Op("mul", distance, invRadius);
+                return new PValue([f.Op("saturate", f.Op("mul", f.Op("add", f.Float(1), f.Op("neg", normalized)), invHardness))]);
+            }
             case "OneMinus": return new PValue(Required(frame, p, "Input").Select(x => f.Op("add", f.Float(1), f.Op("neg", x))).ToArray());
             case "Sine":
             case "Cosine":
@@ -635,6 +686,10 @@ public sealed class MaterialFunctionLibrary
                 /* Its first output, the viewport UV; the pixel position after it is not taken */
                 if (output != 0) throw new UnsupportedNode("pixel position");
                 return new PValue([f.Leaf(SemanticCategory, 0, 0, 0, "screen.0"), f.Leaf(SemanticCategory, 0, 0, 0, "screen.1")]);
+            case "PixelNormalWS":
+                return new PValue(Enumerable.Range(0, 3).Select(c => f.Leaf(SemanticCategory, 0, 0, 0, $"pnormal.{c}")).ToArray());
+            case "CameraVectorWS":
+                return new PValue(Enumerable.Range(0, 3).Select(c => f.Leaf(SemanticCategory, 0, 0, 0, $"camvec.{c}")).ToArray());
             case "VertexNormalWS":
                 return new PValue(Enumerable.Range(0, 3).Select(c => f.Leaf(SemanticCategory, 0, 0, 0, $"vnormal.{c}")).ToArray());
             case "Time":
@@ -643,7 +698,11 @@ public sealed class MaterialFunctionLibrary
             case "TextureSample":
             {
                 var texture = Input(frame, p, "TextureObject");
-                if (texture == null || texture.Texture < 0 || frame.Parent != null && !IsTopLevelTexture(frame, texture)) throw new UnsupportedNode("texture");
+                /* A texture of the function's own: matched with whatever the shader reads it from, under
+                 * a key past the inputs so it is never handed in */
+                if (texture == null && p["Texture"] is JObject && frame.Parent == null)
+                    texture = new PValue([]) { Texture = FixedTextureKey + frame.Graph.Types.Keys.ToList().IndexOf(name) };
+                else if (texture == null || texture.Texture < 0 || frame.Parent != null && !IsTopLevelTexture(frame, texture)) throw new UnsupportedNode("texture");
                 if (((string?) p["MipValueMode"] ?? "TMVM_None").Split(':').Last() != "TMVM_None") throw new UnsupportedNode("mip mode");
                 var coords = Input(frame, p, "Coordinates")?.Lanes;
                 if (coords == null)
