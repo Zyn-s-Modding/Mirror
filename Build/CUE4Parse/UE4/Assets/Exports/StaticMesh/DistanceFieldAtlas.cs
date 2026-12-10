@@ -116,7 +116,7 @@ namespace CUE4Parse.UE4.Assets.Exports.StaticMesh
         {
             var mips = Ar.Game switch
             {
-                GAME_TheFinals or GAME_ArcRaiders => 2,
+                GAME_TheFinals or GAME_TheFinalsTencent or GAME_ArcRaiders => 2,
                 _ => DistanceField.NumMips
             };
 
@@ -126,7 +126,7 @@ namespace CUE4Parse.UE4.Assets.Exports.StaticMesh
             bMostlyTwoSided = Ar.ReadBoolean();
             Mips = Ar.ReadArray(mips, () => new FSparseDistanceFieldMip(Ar, wideMips));
             AlwaysLoadedMip = Ar.ReadArray<byte>();
-            if (Ar.Game is GAME_TheFinals or GAME_ArcRaiders)
+            if (Ar.Game is GAME_TheFinals or GAME_TheFinalsTencent or GAME_ArcRaiders)
                 Ar.Position += 6;
             StreamableMips = new FByteBulkData(Ar);
         }
@@ -250,12 +250,14 @@ namespace CUE4Parse.UE4.Assets.Exports.StaticMesh
 
             switch (Ar.Owner)
             {
-                case IoPackage { BulkDataMap.Length: > 0 } ioPackage:
+                /* The map a Zen package's bulk data is named by, kept on the archive since each realm
+                 * (an optional segment) has its own; FByteBulkDataHeader looks it up the same way */
+                case IoPackage ioPackage when (Ar.BulkDataMap ?? ioPackage.BulkDataLookupTable) is { Length: > 0 } bulkDataMap:
                 {
                     var index = Ar.Read<int>();
-                    if (index < 0 || index >= ioPackage.BulkDataMap.Length) return false;
-                    held = (long) ioPackage.BulkDataMap[index].SerialSize;
-                    flags = ioPackage.BulkDataMap[index].Flags;
+                    if (index < 0 || index >= bulkDataMap.Length) return false;
+                    held = (long) bulkDataMap[index].SerialSize;
+                    flags = bulkDataMap[index].Flags;
                     break;
                 }
                 case Package { DataResourceMap.Length: > 0 } package:

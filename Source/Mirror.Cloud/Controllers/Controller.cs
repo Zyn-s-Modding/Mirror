@@ -589,7 +589,7 @@ public partial class CloudApiController : ControllerBase
 
     private static byte[]? DecodeVirtualTexture(UTexture texture)
     {
-        var decoded = texture.DecodeMip(0);
+        var decoded = texture.DecodeMip(0, new ExportOptions());
         if (decoded is null) return null;
 
         using var bitmap = decoded.ToSkBitmap();

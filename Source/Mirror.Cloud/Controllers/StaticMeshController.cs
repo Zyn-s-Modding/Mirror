@@ -84,9 +84,10 @@ public partial class CloudApiController
 
         foreach (var material in staticMesh.StaticMaterials)
         {
+            var slotName = material.MaterialSlotName?.Text ?? "None";
             slots.Add(new StaticSlot(
-                material.MaterialSlotName?.Text ?? "None",
-                material.ImportedMaterialSlotName?.Text ?? material.MaterialSlotName?.Text ?? "None",
+                slotName,
+                material.ImportedMaterialSlotName?.Text ?? slotName,
                 material.MaterialInterface?.Name));
         }
 

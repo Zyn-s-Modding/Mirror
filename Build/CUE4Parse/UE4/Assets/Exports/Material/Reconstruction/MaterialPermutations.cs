@@ -153,7 +153,7 @@ public static class MaterialPermutations
             if (at is UMaterial m) { root = m; break; }
             if (at is not UMaterialInstance instance) break;
             chain.Add(instance);
-            at = instance.Parent as UMaterialInterface;
+            at = instance.Parent?.Load<UMaterialInterface>();
         }
 
         var values = root != null ? SwitchDefaults(root) : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -248,7 +248,7 @@ public static class MaterialPermutations
         for (var depth = 0; at != null && depth < 32; depth++)
         {
             if (at is UMaterial) return string.Equals(GamePath(at.GetPathName()), GamePath(objectPath), StringComparison.OrdinalIgnoreCase);
-            at = (at as UMaterialInstance)?.Parent as UMaterialInterface;
+            at = (at as UMaterialInstance)?.Parent?.Load<UMaterialInterface>();
         }
         return false;
     }

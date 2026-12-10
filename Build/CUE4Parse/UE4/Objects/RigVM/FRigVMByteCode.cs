@@ -9,7 +9,6 @@ namespace CUE4Parse.UE4.Objects.RigVM;
 
 public class FRigVMByteCode
 {
-    
     public List<IRigInstruction> Instructions = [];
     public string[] Entries = [];
     public FRigVMBranchInfo[] BranchInfos = [];
@@ -123,6 +122,7 @@ public class FRigVMCallableInfo(FArchive Ar)
     public int FirstInstruction = Ar.Read<int>();
     public int LastInstruction = Ar.Read<int>();
 }
+
 public readonly struct FRigVMBranchInfo
 {
     public readonly int Index;
@@ -358,4 +358,29 @@ public readonly struct FRigVMRunInstructionsOp : IRigInstruction
     public readonly FRigVMOperand Arg;
     public readonly int StartInstruction;
     public readonly int EndInstruction;
+}
+
+struct FRigVMInvokeCallableOp : IRigInstruction
+{
+    public readonly ERigVMOpCode OpCode;
+    public readonly ushort CallableIndex;
+    public readonly ushort ArgumentCount;
+    public readonly FRigVMOperand[] Arguments;
+
+    public FRigVMInvokeCallableOp(FArchive Ar)
+    {
+        OpCode = Ar.Read<ERigVMOpCode>();
+        CallableIndex = Ar.Read<ushort>();
+        // backwards compatibility for old opcodes
+        if(OpCode <= ERigVMOpCode.Execute_64_Operands)
+        {
+            ArgumentCount = (ushort) OpCode;
+            OpCode = ERigVMOpCode.Execute;
+        }
+        else
+        {
+            ArgumentCount = Ar.Read<ushort>();
+        }
+        Arguments = Ar.ReadArray<FRigVMOperand>(ArgumentCount);
+    }
 }

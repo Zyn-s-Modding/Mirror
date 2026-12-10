@@ -93,7 +93,7 @@ public sealed partial class MaterialGraphEmitter
         for (var depth = 0; material != null && depth < 32; depth++)
         {
             if (material is UMaterial m) return m;
-            material = (material as UMaterialInstance)?.Parent as UMaterialInterface;
+            material = (material as UMaterialInstance)?.Parent?.Load<UMaterialInterface>();
         }
         return null;
     }

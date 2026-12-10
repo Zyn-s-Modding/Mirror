@@ -14,23 +14,23 @@ namespace CUE4Parse.UE4.Assets.Exports.Material;
 
 public class UMaterial : UMaterialInterface
 {
-    
     public bool TwoSided { get; private set; }
     public bool bDisableDepthTest { get; private set; }
     public bool bIsMasked { get; private set; }
     public FPackageIndex[] Expressions { get; private set; } = [];
     public EBlendMode BlendMode { get; private set; } = EBlendMode.BLEND_Opaque;
+    public EMaterialDomain MaterialDomain { get; private set; } = EMaterialDomain.MD_Surface;
     public ETranslucencyLightingMode TranslucencyLightingMode { get; private set; } = ETranslucencyLightingMode.TLM_VolumetricNonDirectional;
     public EMaterialShadingModel ShadingModel { get; private set; } = EMaterialShadingModel.MSM_Unlit;
     public float OpacityMaskClipValue { get; private set; } = 0.333f;
-    public List<UTexture> ReferencedTextures { get; } = [];
+    public List<FPackageIndex?> ReferencedTextures { get; } = [];
     public bool bForceNaniteUsage;
 
     /* Mirror: the inline shader maps of a material cooked by 4.20 to 4.24, whose format the upstream reader
      * does not take (it reads them from 4.25 on, as memory images) */
     public List<LegacyMaterialResource> LegacyMaterialResources { get; } = [];
 
-    private readonly List<IObject> _displayedReferencedTextures = [];
+    private readonly List<FPackageIndex?> _displayedReferencedTextures = [];
     private bool _shouldDisplay;
 
     public override void Deserialize(FAssetArchive Ar, long validPos)
@@ -42,6 +42,7 @@ public class UMaterial : UMaterialInterface
         bIsMasked = GetOrDefault<bool>(nameof(bIsMasked));
         Expressions = GetOrDefault(nameof(Expressions), Expressions);
         BlendMode = GetOrDefault(nameof(BlendMode), BlendMode);
+        MaterialDomain = GetOrDefault(nameof(MaterialDomain), MaterialDomain);
         TranslucencyLightingMode = GetOrDefault(nameof(TranslucencyLightingMode), TranslucencyLightingMode);
         ShadingModel = GetOrDefault(nameof(ShadingModel), ShadingModel);
         OpacityMaskClipValue = GetOrDefault(nameof(OpacityMaskClipValue), OpacityMaskClipValue);
@@ -50,7 +51,7 @@ public class UMaterial : UMaterialInterface
         if (Ar.Game >= GAME_UE4_25 || Ar.Game < GAME_UE4_0)
         {
             CachedExpressionData ??= GetOrDefault<FStructFallback>(nameof(CachedExpressionData));
-            if (CachedExpressionData != null && CachedExpressionData.TryGetValue(out UTexture[] referencedTextures, "ReferencedTextures"))
+            if (CachedExpressionData != null && CachedExpressionData.TryGetValue(out FPackageIndex?[] referencedTextures, "ReferencedTextures"))
                 ReferencedTextures.AddRange(referencedTextures);
 
             if (TryGetValue(out referencedTextures, "ReferencedTextures"))
@@ -69,7 +70,7 @@ public class UMaterial : UMaterialInterface
                 var saved = Ar.Position;
                 try
                 {
-                    DeserializeInlineShaderMaps(Ar, LoadedMaterialResources);
+                    DeserializeInlineShaderMaps(Ar, validPos);
                     if (!Ar.IsFilterEditorOnly)
                     {
                         bool bLocalSavedCachedExpressionData_DEPRECATED = false;
@@ -119,44 +120,20 @@ public class UMaterial : UMaterialInterface
         }
     }
 
-    public UTexture? GetFirstTexture() => ReferencedTextures.Count > 0 ? ReferencedTextures[0] : null;
-    public UTexture? GetTextureAtIndex(int index) => ReferencedTextures.Count > index ? ReferencedTextures[index] : null;
+    public UTexture? GetFirstTexture() => ReferencedTextures.Count > 0 ? ReferencedTextures[0]?.Load<UTexture>() : null;
+    public UTexture? GetTextureAtIndex(int index) => ReferencedTextures.Count > index ? ReferencedTextures[index]?.Load<UTexture>() : null;
 
     private void ScanForTextures(FAssetArchive Ar)
     {
-        // !! NOTE: this code will not work when textures are located in the same package - they don't present in import table
-        // !! but could be found in export table. That's true for Simplygon-generated materials.
-        switch (Ar.Owner)
+        for (var i = 0; i < Ar.Owner?.ImportMapLength; i++)
         {
-            case IoPackage io:
-            {
-                foreach (var import in io.ImportMap)
-                {
-                    var resolved = io.ResolveObjectIndex(import);
-                    if (resolved?.Class == null) continue;
+            var ptr = new FPackageIndex(Ar, -i - 1);
+            if (!ptr.IsA<UTexture>()) continue;
 
-                    if (!resolved.Class.Name.Text.StartsWith("Texture", StringComparison.OrdinalIgnoreCase) ||
-                        !resolved.TryLoad(out var tex) || tex is not UTexture texture) continue;
-
-                    _displayedReferencedTextures.Add(resolved);
-                    ReferencedTextures.Add(texture);
-                }
-                break;
-            }
-            case Package pak: // ue5?
-            {
-                for (var i = 0; i < pak.ImportMap.Length; i++)
-                {
-                    if (!pak.ImportMap[i].ClassName.Text.StartsWith("Texture", StringComparison.OrdinalIgnoreCase)) continue;
-                    var resolved = pak.ResolvePackageIndex(new FPackageIndex(Ar, -i - 1));
-                    if (resolved?.Class == null || !resolved.TryLoad(out var tex) || tex is not UTexture texture) continue;
-
-                    _displayedReferencedTextures.Add(resolved);
-                    ReferencedTextures.Add(texture);
-                }
-                break;
-            }
+            _displayedReferencedTextures.Add(ptr);
+            ReferencedTextures.Add(ptr);
         }
+
         _shouldDisplay = _displayedReferencedTextures.Count > 0;
     }
 
@@ -171,7 +148,7 @@ public class UMaterial : UMaterialInterface
         var opWeight = 0;
         var emWeight = 0;
 
-        void Diffuse(bool check, int weight, UTexture tex)
+        void Diffuse(bool check, int weight, FPackageIndex tex)
         {
             if (check && weight > diffWeight)
             {
@@ -180,7 +157,7 @@ public class UMaterial : UMaterialInterface
             }
         }
 
-        void Normal(bool check, int weight, UTexture tex)
+        void Normal(bool check, int weight, FPackageIndex tex)
         {
             if (check && weight > normWeight)
             {
@@ -189,7 +166,7 @@ public class UMaterial : UMaterialInterface
             }
         }
 
-        void Specular(bool check, int weight, UTexture tex)
+        void Specular(bool check, int weight, FPackageIndex tex)
         {
             if (check && weight > specWeight)
             {
@@ -198,7 +175,7 @@ public class UMaterial : UMaterialInterface
             }
         }
 
-        void SpecPower(bool check, int weight, UTexture tex)
+        void SpecPower(bool check, int weight, FPackageIndex tex)
         {
             if (check && weight > specPowWeight)
             {
@@ -207,16 +184,17 @@ public class UMaterial : UMaterialInterface
             }
         }
 
-        void Opacity(bool check, int weight, UTexture tex)
+        void Opacity(bool check, int weight, FPackageIndex tex)
         {
             if (check && weight > opWeight)
             {
                 parameters.Opacity = tex;
+                parameters.OpacityFromAlpha = false;
                 opWeight = weight;
             }
         }
 
-        void Emissive(bool check, int weight, UTexture tex)
+        void Emissive(bool check, int weight, FPackageIndex tex)
         {
             if (check && weight > emWeight)
             {
@@ -275,8 +253,7 @@ public class UMaterial : UMaterialInterface
         }
 
         // do not allow normal map became a diffuse
-        if (parameters.Diffuse == parameters.Normal && diffWeight < normWeight ||
-            parameters.Diffuse is { IsTextureCube: true })
+        if (parameters.Diffuse == parameters.Normal && diffWeight < normWeight)
         {
             parameters.Diffuse = null;
         }
@@ -370,19 +347,15 @@ public class UMaterial : UMaterialInterface
         }
     }
 
-    public override void AppendReferencedTextures(IList<UUnrealMaterial> outTextures, bool onlyRendered)
+    public override void AppendReferencedTextures(IList<FPackageIndex> outTextures, bool onlyRendered)
     {
         if (onlyRendered)
         {
             base.AppendReferencedTextures(outTextures, onlyRendered);
         }
-        else
+        else foreach (var texture in ReferencedTextures.OfType<FPackageIndex>().Where(texture => !outTextures.Contains(texture)))
         {
-            foreach (var texture in ReferencedTextures.Where(texture => !outTextures.Contains(texture)))
-            {
-                if (texture == null) continue;
-                outTextures.Add(texture);
-            }
+            outTextures.Add(texture);
         }
     }
 
