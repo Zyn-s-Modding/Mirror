@@ -75,11 +75,17 @@ public static class MaterialShaderAnalyzer
         if (sprite != null) candidates.RemoveAll(c => c.Factory != sprite);
 
         var chosen = candidates
-            .OrderBy(c => HasPassBuffer(c.Shader) ? 0 : 1)
-            .ThenBy(c => AllBufferNames(c.Shader).Any() ? 0 : 1)
-            .ThenByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
+            .ThenBy(c => HasPassBuffer(c.Shader) ? 0 : 1)
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
+
+        if (chosen.Shader.UniformBufferNames.Count == 0)
+        {
+            var donor = candidates.FirstOrDefault(c => c.Shader.UniformBufferNames.Count > 0);
+            if (donor.Shader != null)
+                chosen.Shader.UniformBufferNames.AddRange(donor.Shader.UniformBufferNames);
+        }
 
         var pins = AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory, EngineShaderProfile.For(provider.Versions.Game));
 
