@@ -190,7 +190,7 @@ public partial class CloudApiController
         var atomKeys = new FTransform[numTracks * numSamples];
 
         /* As cooked, since a track left out of the cook is the pose the engine itself keeps */
-        fixed (FTransform* refPosePtr = skeleton.ReferenceSkeleton.RawRefBonePose)
+        fixed (FTransform* refPosePtr = skeleton.ReferenceSkeleton.FinalRefBonePose)
         fixed (FTrackToSkeletonMap* trackMapPtr = trackMap)
         fixed (FTransform* atomKeysPtr = atomKeys)
         {
@@ -680,7 +680,7 @@ public partial class CloudApiController
         builtOver = null;
 
         var numFrames = Math.Max(1, animSequence.NumFrames);
-        var refBonePose = skeleton.ReferenceSkeleton.RawRefBonePose;
+        var refBonePose = skeleton.ReferenceSkeleton.FinalRefBonePose;
 
         var baseByBone = new Dictionary<int, DecodedTrack>();
         var baseFrames = 1;
@@ -825,7 +825,7 @@ public partial class CloudApiController
         var numFrames = Math.Max(1, animSequence.NumFrames);
 
         var boneInfo = skeleton.ReferenceSkeleton.FinalRefBoneInfo;
-        var refBonePose = skeleton.ReferenceSkeleton.RawRefBonePose;
+        var refBonePose = skeleton.ReferenceSkeleton.FinalRefBonePose;
         var boneCount = Math.Min(boneInfo.Length, refBonePose.Length);
 
         /* What the difference names, what the base names, and everything hanging off a bone the

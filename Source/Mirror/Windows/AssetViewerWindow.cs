@@ -197,10 +197,10 @@ public partial class AssetViewerWindow : WindowBase<AssetViewerWindowModel>
         {
             if (!provider.TryLoadPackageObject<UTexture>($"{packagePath}.{name}", out var texture) || texture is null) return null;
 
-            var decoded = texture.Decode(256);
+            var decoded = texture.Decode(256, new ExportOptions());
             if (decoded is null) return null;
 
-            var png = decoded.Encode(ETextureFormat.Png, false, out _);
+            var png = decoded.Encode(new ExportOptions(textureFormat: ETextureFormat.Png, exportHdrTexturesAsHdr: false), out _);
 
             return new Bitmap(new MemoryStream(png));
         }

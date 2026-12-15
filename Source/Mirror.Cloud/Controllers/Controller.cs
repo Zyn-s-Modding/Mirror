@@ -880,16 +880,6 @@ public partial class CloudApiController : ControllerBase
             if (ReferenceEquals(profile.Provider, provider)) return profile;
         }
 
-        /* Every loaded build, not the two the app shows. A build named in the path is neither,
-         * and its editor segment read against cooked mappings is turned down. */
-        foreach (var profile in EnumerateBuilds?.Invoke() ?? [])
-        {
-            if (profile.IsInitialized && ReferenceEquals(profile.Provider, provider))
-            {
-                return profile.EditorMappings;
-            }
-        }
-
         return null;
     }
 
