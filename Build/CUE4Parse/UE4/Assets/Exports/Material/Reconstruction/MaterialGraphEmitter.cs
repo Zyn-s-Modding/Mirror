@@ -905,6 +905,7 @@ public sealed partial class MaterialGraphEmitter
                 return Engine(x);
             case MaterialShaderBinder.UniformCategory:
                 if (x.Label?.StartsWith("MaterialCollection") == true && Collection(x) is { } collection) return collection;
+                if (IsPassInfrastructure(x.Label)) return Constant(0);
                 break;
         }
 
@@ -1121,6 +1122,8 @@ public sealed partial class MaterialGraphEmitter
         });
         if (label is "View.ViewSizeAndInvSize.x" or "View.ViewSizeAndInvSize.y")
             return Mask(Keyed("viewsize", () => Out(Create("ViewSize"), 0, 2)), label[^1] - 'x');
+        if (label is "View.ViewSizeAndInvSize.z" or "View.ViewSizeAndInvSize.w")
+            return Binary("Divide", Constant(1), Mask(Keyed("viewsize", () => Out(Create("ViewSize"), 0, 2)), label[^1] - 'z'));
         var atmosphere = System.Text.RegularExpressions.Regex.Match(label, @"^View\.AtmosphereLightDirection\[(\d)\]\.([xyz])$");
         if (atmosphere.Success)
         {
@@ -1132,12 +1135,65 @@ public sealed partial class MaterialGraphEmitter
                 return Out(e, 0, 3);
             }), "xyz".IndexOf(atmosphere.Groups[2].Value[0]));
         }
-        /* Integer members travel as their bits, the way the integer operations read them */
         var name = label.StartsWith("View.") ? label[5..].Split('.', '[')[0] : "";
+        if (IsViewInfrastructure(name))
+            return Constant(0);
+        /* Integer members travel as their bits, the way the integer operations read them */
         if (_pins.Profile.IsIntegerViewMember(name))
             return Custom($"return asfloat({label});", label, 1);
         return Custom($"return {label};", label, 1);
     }
+
+    private static bool IsEngineTexture(string label) =>
+        label.Contains("SceneDepthTexture") || label.Contains("SceneColorTexture") ||
+        label.Contains("VolumetricFog") || label.Contains("IndirectLighting") ||
+        label.Contains("ReflectionCubemap") || label.Contains("PreIntegratedGF") ||
+        label.Contains("ShadowDepth") || label.Contains("LightAttenuation") ||
+        label.Contains("SSProfilesTexture") || label.Contains("TransmissionProfile") ||
+        label.Contains("VolumetricLightmap") || label.Contains("SkyIrradiance") ||
+        label.Contains("HairScatteringLUT") || label.Contains("GBufferATexture") ||
+        label.Contains("GBufferBTexture") || label.Contains("ScreenSpaceAO") ||
+        label.Contains("CustomDepth");
+
+    private static bool IsPassInfrastructure(string? label)
+    {
+        if (label == null) return false;
+        var sep = label.IndexOfAny(['.', '[']);
+        var prefix = sep > 0 ? label[..sep] : label;
+        if (prefix.StartsWith("ub", StringComparison.Ordinal) && prefix.Length <= 5) return true;
+        if (prefix is "TranslucentBasePass" or "TranslucentDepthPass" or "OpaqueBasePass"
+            or "MobileBasePass" or "ReflectionCapture" or "VelocityPass") return true;
+        if (prefix == "Primitive")
+        {
+            var dot = label.IndexOf('.');
+            if (dot > 0)
+            {
+                var member = label[(dot + 1)..].Split('.', '[')[0];
+                if (member is "WorldToLocal" or "LocalToWorld" or "PreviousLocalToWorld") return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsViewInfrastructure(string member) => member is
+        "TranslatedWorldToClip" or "WorldToClip" or "ClipToWorld" or
+        "TranslatedWorldToView" or "ViewToTranslatedWorld" or
+        "TranslatedWorldToCamera" or "CameraToTranslatedWorld" or
+        "WorldToView" or "ViewToWorld" or
+        "TranslatedWorldToCameraView" or "CameraViewToTranslatedWorld" or
+        "ViewToPrevClip" or "PrevProjection" or
+        "ScreenToWorld" or "ScreenToTranslatedWorld" or
+        "MobileMultiviewShadowTransform" or
+        "VolumetricFogInvGridSize" or "VolumetricFogGridZParams" or
+        "VolumetricLightmapWorldToUVScale" or "VolumetricLightmapWorldToUVAdd" or
+        "VolumetricLightmapIndirectionTextureSize" or "VolumetricLightmapBrickSize" or
+        "SharedBilinearClampedSampler" or "SharedBilinearWrappedSampler" or
+        "SharedTrilinearClampedSampler" or "SharedTrilinearWrappedSampler" or
+        "SVPositionToTranslatedWorld" or "ScreenPositionScaleBias" or
+        "PrevScreenPositionScaleBias" or "ViewRectMin" or
+        "IndirectLightingCacheShowFlag" or
+        "ReflectionCubemapMaxMip" or
+        "SkyBoxMul";
 
     private Value Primitive(Sx x)
     {
@@ -1159,6 +1215,9 @@ public sealed partial class MaterialGraphEmitter
                 return Out(e, 0, 3);
             }), c);
         var member = label.StartsWith("Primitive.") ? label["Primitive.".Length..] : label;
+        var memberRoot = member.Split('.', '[')[0];
+        if (memberRoot is "WorldToLocal" or "LocalToWorld" or "PreviousLocalToWorld" or "CustomPrimitiveData")
+            return Constant(0);
         return Custom($"return GetPrimitiveData(Parameters).{member};", label, 1);
     }
 
@@ -1716,6 +1775,8 @@ public sealed partial class MaterialGraphEmitter
             });
             return Mask(node, x.C & 3);
         }
+
+        if (IsEngineTexture(label)) return Constant(0);
 
         var samplerLabel = _pins.Binder.SamplerLabel(x.B);
         var args = x.Args.Select(Scalar).ToArray();

@@ -45,7 +45,7 @@ public static class MaterialLegacy
         return resources?.FirstOrDefault(r => r.Platform == 0);
     }
 
-    public static MaterialPinSet? Analyze(UMaterialInterface material, int forceShader = -1)
+    public static MaterialPinSet? Analyze(UMaterialInterface material)
     {
         if (FindResource(material) is not { } resource) return null;
 
@@ -57,8 +57,6 @@ public static class MaterialLegacy
         var candidates = new List<(int Index, DxbcShader Shader, DxbcProgram Program, LegacyShader Source)>();
         for (var i = 0; i < resource.Shaders.Count; i++)
         {
-            if (forceShader >= 0 && i != forceShader) continue;
-
             var source = resource.Shaders[i];
             /* Pipelines are the depth and velocity passes, which never have the material's outputs */
             if (source.Pipeline.Length > 0) continue;

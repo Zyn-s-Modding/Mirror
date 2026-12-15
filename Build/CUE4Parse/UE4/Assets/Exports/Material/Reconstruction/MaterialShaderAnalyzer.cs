@@ -42,11 +42,11 @@ public static class MaterialShaderAnalyzer
     public static FMaterialResource? FindResource(UMaterialInterface material, string platformTag = "SM5")
         => material.LoadedMaterialResources?.FirstOrDefault(r => r.LoadedShaderMap?.ShaderPlatform.ToString().Contains(platformTag) == true);
 
-    public static MaterialPinSet? Analyze(IVfsFileProvider provider, UMaterialInterface material, int forceShader = -1)
+    public static MaterialPinSet? Analyze(IVfsFileProvider provider, UMaterialInterface material)
     {
         var resource = FindResource(material);
         var shaderMap = resource?.LoadedShaderMap;
-        if (shaderMap?.Content is not FMaterialShaderMapContent content) return MaterialLegacy.Analyze(material, forceShader);
+        if (shaderMap?.Content is not FMaterialShaderMapContent content) return MaterialLegacy.Analyze(material);
 
         var set = content.MaterialCompilationOutput.UniformExpressionSet;
         var resolver = FShaderLibraryResolver.For(provider);
@@ -56,7 +56,6 @@ public static class MaterialShaderAnalyzer
         var candidates = new List<(int Index, DxbcShader Shader, DxbcProgram Program, string Factory)>();
         for (var i = 0; i < count; i++)
         {
-            if (forceShader >= 0 && i != forceShader) continue;
             if (!resolver.TryGetShader(shaderMap, i, out var blob) || blob.Frequency != EShaderFrequency.SF_Pixel) continue;
             var shader = DxbcShader.TryParse(blob.Raw);
             if (shader == null || !shader.IsPixelShader || shader.IsDxil) continue;
@@ -75,8 +74,8 @@ public static class MaterialShaderAnalyzer
         if (sprite != null) candidates.RemoveAll(c => c.Factory != sprite);
 
         var chosen = candidates
-            .OrderByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
-            .ThenBy(c => HasPassBuffer(c.Shader) ? 0 : 1)
+            .OrderByDescending(c => HasPassBuffer(c.Shader) ? 1 : 0)
+            .ThenByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
 
