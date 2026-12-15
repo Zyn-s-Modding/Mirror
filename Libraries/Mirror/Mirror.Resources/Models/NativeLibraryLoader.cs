@@ -77,9 +77,7 @@ public static class NativeLibraryLoader
             if (!File.Exists(zlibPath)) await ZlibHelper.DownloadDllAsync(zlibPath);
             ZlibHelper.Initialize(zlibPath);
 
-            var detexPath = Path.Combine(runtimeFolder.FullName, DetexHelper.DLL_NAME);
-            if (!File.Exists(detexPath)) await DetexHelper.LoadDllAsync(detexPath);
-            DetexHelper.Initialize(detexPath);
+            // CUE4Parse decodes BC and ETC textures itself now, with no Detex DLL to load
         }
     }
 }

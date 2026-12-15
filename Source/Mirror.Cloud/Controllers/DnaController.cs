@@ -48,6 +48,11 @@ public partial class CloudApiController
         {
             ObjectTypeRegistry.RegisterClass(type, typeof(UNiagaraCurve));
         }
+
+        /* A hierarchy reads the maps naming what each element used to be called and what it used to
+         * hang off, and wrote out only its elements. A rig cooked as a runtime asset has no
+         * elements at all and nothing but the parent map to build its bones from. */
+        ObjectTypeRegistry.RegisterClass("RigHierarchy", typeof(URigHierarchyMaps));
     }
 
     /* The mesh's DNA, as the bytes RigLogic reads. Cooked packages keep the behavior layer and
