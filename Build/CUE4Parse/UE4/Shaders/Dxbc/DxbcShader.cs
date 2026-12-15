@@ -148,6 +148,9 @@ public sealed class DxbcShader
                 case "DXIL":
                     IsDxil = true;
                     break;
+                case "RDEF":
+                    ParseRdef(raw, data, chunkSize);
+                    break;
             }
         }
 
@@ -220,5 +223,60 @@ public sealed class DxbcShader
         }
     }
 
-    public int FindUniformBuffer(string name) => UniformBufferNames.FindIndex(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
+    public readonly List<(string Name, int BindPoint)> RdefConstantBuffers = [];
+
+    private void ParseRdef(byte[] raw, int data, int chunkSize)
+    {
+        if (chunkSize < 16) return;
+        var cbCount = BitConverter.ToInt32(raw, data);
+        var cbOffset = BitConverter.ToInt32(raw, data + 4);
+        if (cbCount < 0 || cbCount > 256) return;
+        if (cbOffset < 0 || data + cbOffset + cbCount * 24 > raw.Length) return;
+
+        var bindingCount = BitConverter.ToInt32(raw, data + 8);
+        var bindingOffset = BitConverter.ToInt32(raw, data + 12);
+        if (bindingCount < 0 || bindingCount > 1024) return;
+        if (bindingOffset < 0 || data + bindingOffset + bindingCount * 32 > raw.Length) return;
+
+        var cbNames = new Dictionary<string, bool>();
+        for (var i = 0; i < cbCount; i++)
+        {
+            var entry = data + cbOffset + i * 24;
+            if (entry + 24 > raw.Length) break;
+            var nameOffset = BitConverter.ToInt32(raw, entry);
+            var nameStart = data + nameOffset;
+            if (nameStart < 0 || nameStart >= raw.Length) continue;
+            var nameEnd = nameStart;
+            while (nameEnd < raw.Length && raw[nameEnd] != 0) nameEnd++;
+            cbNames[Encoding.ASCII.GetString(raw, nameStart, nameEnd - nameStart)] = true;
+        }
+
+        for (var i = 0; i < bindingCount; i++)
+        {
+            var entry = data + bindingOffset + i * 32;
+            if (entry + 32 > raw.Length) break;
+            var nameOffset = BitConverter.ToInt32(raw, entry);
+            var type = BitConverter.ToInt32(raw, entry + 4);
+            if (type != 0) continue; // 0 = D3D_SIT_CBUFFER
+            var bindPoint = BitConverter.ToInt32(raw, entry + 20);
+            var nameStart = data + nameOffset;
+            if (nameStart < 0 || nameStart >= raw.Length) continue;
+            var nameEnd = nameStart;
+            while (nameEnd < raw.Length && raw[nameEnd] != 0) nameEnd++;
+            var name = Encoding.ASCII.GetString(raw, nameStart, nameEnd - nameStart);
+            RdefConstantBuffers.Add((name, bindPoint));
+        }
+    }
+
+    public int FindUniformBuffer(string name)
+    {
+        var index = UniformBufferNames.FindIndex(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (index >= 0) return index;
+        foreach (var (cbName, bindPoint) in RdefConstantBuffers)
+        {
+            if (cbName.Equals(name, StringComparison.OrdinalIgnoreCase))
+                return bindPoint;
+        }
+        return -1;
+    }
 }

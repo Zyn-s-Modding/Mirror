@@ -279,7 +279,14 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         return null;
     }
 
-    private string UniformName(int ub) => ub >= 0 && ub < _shader.UniformBufferNames.Count ? _shader.UniformBufferNames[ub] : $"ub{ub}";
+    private string UniformName(int ub)
+    {
+        if (ub >= 0 && ub < _shader.UniformBufferNames.Count && _shader.UniformBufferNames[ub].Length > 0)
+            return _shader.UniformBufferNames[ub];
+        foreach (var (name, bindPoint) in _shader.RdefConstantBuffers)
+            if (bindPoint == ub) return name;
+        return $"ub{ub}";
+    }
 
     public Sx? BindConstantBuffer(SxFactory f, int slot, int row, int component)
     {

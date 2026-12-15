@@ -76,7 +76,7 @@ public static class MaterialShaderAnalyzer
 
         var chosen = candidates
             .OrderByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
-            .ThenBy(c => c.Shader.UniformBufferNames.Count(n => n is "OpaqueBasePass" or "TranslucentBasePass" or "MobileBasePass") == 0 ? 1 : 0)
+            .ThenBy(c => HasPassBuffer(c.Shader) ? 0 : 1)
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
 
@@ -124,7 +124,14 @@ public static class MaterialShaderAnalyzer
 
     private static readonly string[] AuxiliaryPassBuffers = ["DistortionPass", "VelocityPass", "DepthPass", "CustomDepthPass"];
 
-    private static bool IsAuxiliaryPass(DxbcShader shader) => shader.UniformBufferNames.Any(n => AuxiliaryPassBuffers.Contains(n));
+    private static readonly string[] BasePassBuffers = ["OpaqueBasePass", "TranslucentBasePass", "MobileBasePass"];
+
+    private static IEnumerable<string> AllBufferNames(DxbcShader shader) =>
+        shader.UniformBufferNames.Where(n => n.Length > 0).Concat(shader.RdefConstantBuffers.Select(cb => cb.Name));
+
+    private static bool IsAuxiliaryPass(DxbcShader shader) => AllBufferNames(shader).Any(AuxiliaryPassBuffers.Contains);
+
+    private static bool HasPassBuffer(DxbcShader shader) => AllBufferNames(shader).Any(BasePassBuffers.Contains);
 
     public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index, string vertexFactory = "", EngineShaderProfile? profile = null, bool postProcess = false, IReadOnlyDictionary<int, string>? looseTextures = null)
     {
