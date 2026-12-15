@@ -963,7 +963,7 @@ public sealed partial class MaterialGraphEmitter
             if (reg == 11 && c < 3) return Mask(Keyed("vnws", () => Out(Create("VertexNormalWS"), 0, 3)), c);
             if (reg == 11 && c == 3) return Custom("return Parameters.UnMirrored;", "TangentSign", 1);
             if (reg == 10 && c < 3) return Mask(Keyed("vtws", () => Out(Create("VertexTangentWS"), 0, 3)), c);
-            if (reg < 8)
+            if (reg < 4)
             {
                 var uv = reg * 2 + c / 2;
                 var coordinate = Keyed($"uv:{uv}", () =>
