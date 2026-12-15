@@ -81,11 +81,7 @@ public static class MaterialShaderAnalyzer
             .First();
 
         if (chosen.Shader.UniformBufferNames.Count == 0)
-        {
-            var donor = candidates.FirstOrDefault(c => c.Shader.UniformBufferNames.Count > 0);
-            if (donor.Shader != null)
-                chosen.Shader.UniformBufferNames.AddRange(donor.Shader.UniformBufferNames);
-        }
+            InferUniformBufferNames(chosen.Shader, candidates);
 
         var pins = AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory, EngineShaderProfile.For(provider.Versions.Game));
 
@@ -139,6 +135,61 @@ public static class MaterialShaderAnalyzer
     private static bool IsAuxiliaryPass(DxbcShader shader) => AllBufferNames(shader).Any(AuxiliaryPassBuffers.Contains);
 
     private static bool HasPassBuffer(DxbcShader shader) => AllBufferNames(shader).Any(BasePassBuffers.Contains);
+
+    private static void InferUniformBufferNames(DxbcShader target, IEnumerable<(int Index, DxbcShader Shader, DxbcProgram Program, string Factory)> candidates)
+    {
+        var targetHashes = target.ResourceTableLayoutHashes;
+
+        // Try hash matching first
+        if (targetHashes.Length > 0)
+        {
+            var hashToName = new Dictionary<uint, string>();
+            foreach (var c in candidates)
+            {
+                if (c.Shader.UniformBufferNames.Count == 0) continue;
+                var hashes = c.Shader.ResourceTableLayoutHashes;
+                var names = c.Shader.UniformBufferNames;
+                for (var i = 0; i < hashes.Length && i < names.Count; i++)
+                    if (hashes[i] != 0 && names[i].Length > 0)
+                        hashToName.TryAdd(hashes[i], names[i]);
+            }
+
+            if (hashToName.Count > 0)
+            {
+                for (var i = 0; i < targetHashes.Length; i++)
+                {
+                    while (target.UniformBufferNames.Count <= i) target.UniformBufferNames.Add("");
+                    if (targetHashes[i] != 0 && hashToName.TryGetValue(targetHashes[i], out var name))
+                        target.UniformBufferNames[i] = name;
+                }
+                if (target.UniformBufferNames.Any(n => n.Length > 0)) return;
+            }
+        }
+
+        // Fall back to consensus: find names that consistently appear at the same slot
+        var slotNames = new Dictionary<int, Dictionary<string, int>>();
+        foreach (var c in candidates)
+        {
+            var names = c.Shader.UniformBufferNames;
+            if (names.Count == 0) continue;
+            for (var i = 0; i < names.Count; i++)
+            {
+                if (names[i].Length == 0) continue;
+                if (!slotNames.TryGetValue(i, out var counts))
+                    slotNames[i] = counts = new Dictionary<string, int>();
+                counts[names[i]] = counts.GetValueOrDefault(names[i]) + 1;
+            }
+        }
+
+        // Only assign a name if it appears at that slot in every shader that has names at that slot
+        foreach (var (slot, counts) in slotNames)
+        {
+            var best = counts.OrderByDescending(kv => kv.Value).First();
+            if (best.Value < 2) continue; // need at least 2 shaders to agree
+            while (target.UniformBufferNames.Count <= slot) target.UniformBufferNames.Add("");
+            target.UniformBufferNames[slot] = best.Key;
+        }
+    }
 
     public static MaterialPinSet AnalyzeShader(DxbcShader shader, DxbcProgram program, FUniformExpressionSet set, int index, string vertexFactory = "", EngineShaderProfile? profile = null, bool postProcess = false, IReadOnlyDictionary<int, string>? looseTextures = null)
     {
