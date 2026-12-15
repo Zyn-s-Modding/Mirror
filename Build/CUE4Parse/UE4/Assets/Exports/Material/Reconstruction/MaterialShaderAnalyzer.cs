@@ -75,8 +75,9 @@ public static class MaterialShaderAnalyzer
         if (sprite != null) candidates.RemoveAll(c => c.Factory != sprite);
 
         var chosen = candidates
-            .OrderByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
-            .ThenBy(c => HasPassBuffer(c.Shader) ? 0 : 1)
+            .OrderBy(c => HasPassBuffer(c.Shader) ? 0 : 1)
+            .ThenBy(c => AllBufferNames(c.Shader).Any() ? 0 : 1)
+            .ThenByDescending(c => c.Shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase)))
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
 
