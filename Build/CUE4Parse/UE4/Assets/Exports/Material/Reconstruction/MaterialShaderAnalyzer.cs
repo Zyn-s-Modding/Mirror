@@ -40,7 +40,7 @@ public sealed class MaterialPinSet
 public static class MaterialShaderAnalyzer
 {
     public static FMaterialResource? FindResource(UMaterialInterface material, string platformTag = "SM5")
-        => material.LoadedMaterialResources.FirstOrDefault(r => r.LoadedShaderMap?.ShaderPlatform.ToString().Contains(platformTag) == true);
+        => material.LoadedMaterialResources?.FirstOrDefault(r => r.LoadedShaderMap?.ShaderPlatform.ToString().Contains(platformTag) == true);
 
     public static MaterialPinSet? Analyze(IVfsFileProvider provider, UMaterialInterface material, int forceShader = -1)
     {
@@ -80,7 +80,7 @@ public static class MaterialShaderAnalyzer
             .ThenBy(c => c.Program.Instructions.Count)
             .First();
 
-        var pins = AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory);
+        var pins = AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory, EngineShaderProfile.For(provider.Versions.Game));
 
         /* The vertex shader of the same vertex factory that hands the pixel shader the most (the base
          * pass's, with the tangent basis among its outputs) */

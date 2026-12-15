@@ -8,6 +8,8 @@ using CUE4Parse.UE4.Assets.Exports.Material.Legacy;
 using CUE4Parse.UE4.Objects.UObject;
 using CUE4Parse.UE4.Shaders.Dxbc;
 
+using CUE4Parse.UE4.Versions;
+
 namespace CUE4Parse.UE4.Assets.Exports.Material.Reconstruction;
 
 /* Reconstruction of a material cooked by UE 4.20 to 4.24, from the shader maps the legacy reader kept.
@@ -19,10 +21,10 @@ public static class MaterialLegacy
 {
     private static readonly ConditionalWeakTable<UniformLayoutDump, Dictionary<string, EngineShaderProfile>> DumpedProfiles = new();
 
-    public static EngineShaderProfile ProfileFor(LegacyMaterialResource resource, UniformLayoutDump? dump = null)
+    public static EngineShaderProfile ProfileFor(LegacyMaterialResource resource, UniformLayoutDump? dump = null, EGame? game = null)
     {
         var nearest = resource.Format.Nearest == LegacyShaderMapFormat.UE416 ? EngineShaderProfile.UE416 : EngineShaderProfile.UE420;
-        if (dump == null) return nearest;
+        if (dump == null) return game is { } g ? nearest.WithView(g) : nearest;
         var profiles = DumpedProfiles.GetOrCreateValue(dump);
         lock (profiles)
         {
@@ -48,7 +50,7 @@ public static class MaterialLegacy
         if (FindResource(material) is not { } resource) return null;
 
         var dump = UniformLayoutDump.For(material.Owner?.Provider);
-        var profile = ProfileFor(resource, dump);
+        var profile = ProfileFor(resource, dump, material.Owner?.Provider?.Versions.Game);
         var set = CreateExpressionSet(resource);
         var hasUniforms = resource.Vectors.Length + resource.Scalars.Length > 0;
 
@@ -355,15 +357,25 @@ public static class MaterialLegacy
         bool IsLighting(Sx n) => n.Kind is SxKind.Sample or SxKind.Leaf && n.Label != null && LightingPrefixes.Any(p => n.Label.StartsWith(p, StringComparison.Ordinal));
         bool ReadsPosition(Sx n) => Reads(n, i => i.Kind == SxKind.Leaf && i.Op == "in" && i.Label?.StartsWith("SV_Position") == true);
 
-        /* The dither: (PseudoRandom(SvPosition) - 0.5) / 255 */
+        /* The dither: (PseudoRandom(SvPosition) - 0.5) / 255, made of the pixel position (and in later
+         * versions the frame index) alone. 4.20 adds it to the encoded value; a 4.2x material whose AO
+         * the compiler folded to a constant writes nothing else, so all that is left is the default. */
+        bool IsDitherInput(Sx n) => n.Kind == SxKind.Sample || n.Kind == SxKind.Leaf
+            && !(n.Op == "in" && n.Label?.StartsWith("SV_Position") == true)
+            && n.Label?.Contains("StateFrameIndex", StringComparison.Ordinal) != true;
+        bool IsDither(Sx n) => ReadsPosition(n) && !Reads(n, IsDitherInput);
+
+        if (IsDither(x)) return f.Float(1);
+
         var encoded = x;
-        while (encoded.Is("add") && encoded.Args.Length == 2 && encoded.Args.Count(ReadsPosition) == 1)
-            encoded = encoded.Args.First(a => !ReadsPosition(a));
+        while (encoded.Is("add") && encoded.Args.Length == 2 && encoded.Args.Count(IsDither) == 1)
+            encoded = encoded.Args.First(a => !IsDither(a));
+        if (encoded.IsConst) return encoded;
 
         /* EncodeIndirectIrradiance: log2(L + 1/256) / 16 + 0.5 */
         var log = Find(encoded, n => n.Is("log"));
-        if (log == null && !Reads(x, IsLighting))
-            return StripMultiBounce(x.Is("saturate") ? x.Args[0] : x);
+        if (log == null && !Reads(encoded, IsLighting))
+            return StripMultiBounce(encoded.Is("saturate") ? encoded.Args[0] : encoded);
         if (log == null || !log.Args[0].Is("add"))
         {
             warnings.Add("ambient occlusion not recovered: the GBuffer does not hold it in the form 4.20 encodes it");

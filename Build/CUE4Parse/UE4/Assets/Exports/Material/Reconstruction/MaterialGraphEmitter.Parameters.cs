@@ -42,7 +42,8 @@ public sealed partial class MaterialGraphEmitter
                 _ => -1
             } : (int) type;
             if (slot < 0 || slot >= entries.Length) return [];
-            return entries[slot].TryGetValue(out FMaterialParameterInfo[] infos, infoField) ? infos : [];
+            /* A cook can leave a kind with no parameters as an empty entry */
+            return entries[slot] is { } entry && entry.TryGetValue(out FMaterialParameterInfo[] infos, infoField) ? infos : [];
         }
 
         IEnumerable<(int Index, string Name)> Missing(EMaterialParameterType type)

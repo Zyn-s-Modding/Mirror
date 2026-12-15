@@ -160,6 +160,10 @@ public sealed class MaterialPreshaderDecoder
 
     public List<PreshaderProgram> DecodeAll()
     {
+        /* UE 4.26 and 4.27 keep a list per kind instead of one list with offsets of its own */
+        if (_set.UniformPreshaders.Length == 0 && (_set.UniformVectorPreshaders.Length > 0 || _set.UniformScalarPreshaders.Length > 0))
+            return DecodeAllUE4();
+
         var result = new List<PreshaderProgram>();
         foreach (var header in _set.UniformPreshaders)
         {
@@ -187,6 +191,207 @@ public sealed class MaterialPreshaderDecoder
         }
 
         return result;
+    }
+
+    /* The Material uniform buffer of 4.26 and 4.27: VectorExpressions, a float4 per vector preshader,
+     * then ScalarExpressions, the scalar preshaders packed four to a float4. Offsets are in floats. */
+    private List<PreshaderProgram> DecodeAllUE4()
+    {
+        var result = new List<PreshaderProgram>();
+        var vectors = _set.UniformVectorPreshaders;
+
+        for (var i = 0; i < vectors.Length; i++)
+        {
+            var root = DecodeUE4((int) vectors[i].OpcodeOffset, (int) vectors[i].OpcodeSize);
+            var slots = new List<PreshaderSlot>();
+
+            /* Lanes the program does not make are zero, as the runtime leaves them */
+            for (var c = 0; c < 4; c++)
+            {
+                var value = c < root.NumComponents ? root : new PreshaderConstant([0f]);
+                slots.Add(new PreshaderSlot { BufferOffset = i * 4 + c, Type = EShaderValueType.Float4, Value = value, Component = c < root.NumComponents ? c : 0 });
+            }
+
+            result.Add(new PreshaderProgram { Root = root, Slots = slots });
+        }
+
+        var scalars = _set.UniformScalarPreshaders;
+        for (var i = 0; i < scalars.Length; i++)
+        {
+            var root = DecodeUE4((int) scalars[i].OpcodeOffset, (int) scalars[i].OpcodeSize);
+            result.Add(new PreshaderProgram
+            {
+                Root = root,
+                Slots = [new PreshaderSlot { BufferOffset = vectors.Length * 4 + i, Type = EShaderValueType.Float1, Value = root, Component = 0 }]
+            });
+        }
+
+        return result;
+    }
+
+    /* EMaterialPreshaderOpcode of 4.26 and 4.27 (Engine/Public/MaterialShared.h), in the order it
+     * declares them. Every value is a float4 there; component counts are tracked here so the graph
+     * gets the widths the material had. */
+    private static readonly EPreshaderOpcode[] UE4Opcodes =
+    [
+        EPreshaderOpcode.Nop, EPreshaderOpcode.ConstantZero, EPreshaderOpcode.Constant,
+        EPreshaderOpcode.Parameter, EPreshaderOpcode.Parameter,
+        EPreshaderOpcode.Add, EPreshaderOpcode.Sub, EPreshaderOpcode.Mul, EPreshaderOpcode.Div, EPreshaderOpcode.Fmod,
+        EPreshaderOpcode.Min, EPreshaderOpcode.Max, EPreshaderOpcode.Clamp,
+        EPreshaderOpcode.Sin, EPreshaderOpcode.Cos, EPreshaderOpcode.Tan, EPreshaderOpcode.Asin, EPreshaderOpcode.Acos,
+        EPreshaderOpcode.Atan, EPreshaderOpcode.Atan2, EPreshaderOpcode.Dot, EPreshaderOpcode.Cross, EPreshaderOpcode.Sqrt,
+        EPreshaderOpcode.Length, EPreshaderOpcode.Saturate, EPreshaderOpcode.Abs, EPreshaderOpcode.Floor, EPreshaderOpcode.Ceil,
+        EPreshaderOpcode.Round, EPreshaderOpcode.Trunc, EPreshaderOpcode.Sign, EPreshaderOpcode.Frac, EPreshaderOpcode.Fractional,
+        EPreshaderOpcode.Log2, EPreshaderOpcode.Log10, EPreshaderOpcode.ComponentSwizzle, EPreshaderOpcode.AppendVector,
+        EPreshaderOpcode.TextureSize, EPreshaderOpcode.TexelSize, EPreshaderOpcode.ExternalTextureCoordinateScaleRotation,
+        EPreshaderOpcode.ExternalTextureCoordinateOffset, EPreshaderOpcode.RuntimeVirtualTextureUniform
+    ];
+
+    private const byte UE4ScalarParameter = 3;
+    private const byte UE4VectorParameter = 4;
+
+    public PreshaderNode DecodeUE4(int offset, int size)
+    {
+        try
+        {
+            return DecodeUE4Program(offset, size);
+        }
+        catch (Exception)
+        {
+            /* One program this does not follow costs its own slot, not the material */
+            return new PreshaderConstant([0f]);
+        }
+    }
+
+    private PreshaderNode DecodeUE4Program(int offset, int size)
+    {
+        var stack = new Stack<PreshaderNode>();
+        var pos = offset;
+        var end = offset + size;
+
+        while (pos < end)
+        {
+            var raw = _data[pos++];
+            if (raw >= UE4Opcodes.Length) throw new NotSupportedException($"4.x preshader opcode {raw} at {pos - 1 - offset}");
+            var op = UE4Opcodes[raw];
+
+            switch (op)
+            {
+                case EPreshaderOpcode.Nop:
+                    break;
+                case EPreshaderOpcode.ConstantZero:
+                    stack.Push(new PreshaderConstant([0f]));
+                    break;
+                case EPreshaderOpcode.Constant:
+                {
+                    var values = new float[4];
+                    for (var i = 0; i < 4; i++) values[i] = BitConverter.ToSingle(_data, pos + i * 4);
+                    pos += 16;
+                    /* A scalar constant is written splatted across the float4 */
+                    stack.Push(new PreshaderConstant(values.All(v => v.Equals(values[0])) ? [values[0]] : values));
+                    break;
+                }
+                case EPreshaderOpcode.Parameter:
+                {
+                    var index = BinaryPrimitives.ReadUInt16LittleEndian(_data.AsSpan(pos));
+                    pos += 2;
+                    stack.Push(raw == UE4ScalarParameter ? MakeScalarParameterUE4(index) : MakeVectorParameterUE4(index));
+                    break;
+                }
+                case EPreshaderOpcode.ComponentSwizzle:
+                {
+                    var count = _data[pos];
+                    var indices = new byte[count];
+                    for (var i = 0; i < count; i++) indices[i] = _data[pos + 1 + i];
+                    pos += 5;
+                    stack.Push(new PreshaderSwizzle(stack.Pop(), indices));
+                    break;
+                }
+                case EPreshaderOpcode.AppendVector:
+                {
+                    /* The first operand's width is written, since every value is a float4 to the runtime */
+                    var countA = _data[pos++];
+                    var b = stack.Pop();
+                    var a = stack.Pop();
+                    if (countA > 0 && a.NumComponents != countA) a = new PreshaderSwizzle(a, Enumerable.Range(0, countA).Select(i => (byte) Math.Min(i, a.NumComponents - 1)).ToArray());
+                    stack.Push(new PreshaderOperation(op, [a, b], Math.Min(4, a.NumComponents + b.NumComponents)));
+                    break;
+                }
+                case EPreshaderOpcode.Dot:
+                {
+                    pos++; /* the width it dots over, which the operands already carry */
+                    var b = stack.Pop();
+                    var a = stack.Pop();
+                    stack.Push(new PreshaderOperation(op, [a, b], 1));
+                    break;
+                }
+                case EPreshaderOpcode.Cross:
+                {
+                    var b = stack.Pop();
+                    var a = stack.Pop();
+                    stack.Push(new PreshaderOperation(op, [a, b], 3));
+                    break;
+                }
+                case EPreshaderOpcode.Clamp:
+                {
+                    var c = stack.Pop();
+                    var b = stack.Pop();
+                    var a = stack.Pop();
+                    stack.Push(new PreshaderOperation(op, [a, b, c], Math.Max(a.NumComponents, Math.Max(b.NumComponents, c.NumComponents))));
+                    break;
+                }
+                case EPreshaderOpcode.Add:
+                case EPreshaderOpcode.Sub:
+                case EPreshaderOpcode.Mul:
+                case EPreshaderOpcode.Div:
+                case EPreshaderOpcode.Fmod:
+                case EPreshaderOpcode.Min:
+                case EPreshaderOpcode.Max:
+                case EPreshaderOpcode.Atan2:
+                {
+                    var b = stack.Pop();
+                    var a = stack.Pop();
+                    stack.Push(new PreshaderOperation(op, [a, b], Math.Max(a.NumComponents, b.NumComponents)));
+                    break;
+                }
+                case EPreshaderOpcode.Length:
+                    stack.Push(new PreshaderOperation(op, [stack.Pop()], 1));
+                    break;
+                case EPreshaderOpcode.TextureSize:
+                case EPreshaderOpcode.TexelSize:
+                case EPreshaderOpcode.RuntimeVirtualTextureUniform:
+                case EPreshaderOpcode.ExternalTextureCoordinateScaleRotation:
+                case EPreshaderOpcode.ExternalTextureCoordinateOffset:
+                    /* Not seen in a 4.x cook yet, so their operands are not known for certain */
+                    throw new NotSupportedException($"4.x preshader opcode {op}");
+                default:
+                {
+                    var a = stack.Pop();
+                    stack.Push(new PreshaderOperation(op, [a], a.NumComponents));
+                    break;
+                }
+            }
+        }
+
+        if (stack.Count != 1) throw new InvalidOperationException($"4.x preshader left {stack.Count} values");
+        return stack.Pop();
+    }
+
+    private PreshaderParameter MakeScalarParameterUE4(int index)
+    {
+        var parameters = _set.UniformScalarParameters;
+        if (index >= parameters.Length) return new PreshaderParameter(index, $"Param{index}", EMaterialParameterType.Scalar, [0f]);
+        var parameter = parameters[index];
+        return new PreshaderParameter(index, parameter.ParameterInfo.Name.Text, EMaterialParameterType.Scalar, [parameter.DefaultValue]);
+    }
+
+    private PreshaderParameter MakeVectorParameterUE4(int index)
+    {
+        var parameters = _set.UniformVectorParameters;
+        if (index >= parameters.Length) return new PreshaderParameter(index, $"Param{index}", EMaterialParameterType.Vector, [0f, 0f, 0f, 0f]);
+        var parameter = parameters[index];
+        var d = parameter.DefaultValue;
+        return new PreshaderParameter(index, parameter.ParameterInfo.Name.Text, EMaterialParameterType.Vector, [d.R, d.G, d.B, d.A]);
     }
 
     public Dictionary<int, (PreshaderNode Node, int Component)> BuildBufferMap()
