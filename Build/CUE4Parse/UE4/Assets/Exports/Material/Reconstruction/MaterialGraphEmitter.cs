@@ -979,7 +979,7 @@ public sealed partial class MaterialGraphEmitter
 
         if (semantic == "COLOR")
         {
-            var color = Keyed("vcolor", () => Out(Create("VertexColor"), 0, 4));
+            var color = Keyed("vcolor", () => Out(Create("VertexColor"), 0, 3));
             return new Value { Node = color.Node, Output = 1 + c, Source = color, Component = c };
         }
 
@@ -1006,7 +1006,7 @@ public sealed partial class MaterialGraphEmitter
 
     private Value ParticleColor(int c)
     {
-        var color = Keyed("pcolor", () => Out(Create("ParticleColor"), 0, 4));
+        var color = Keyed("pcolor", () => Out(Create("ParticleColor"), 0, 3));
         return new Value { Node = color.Node, Output = 1 + c, Source = color, Component = c };
     }
 
