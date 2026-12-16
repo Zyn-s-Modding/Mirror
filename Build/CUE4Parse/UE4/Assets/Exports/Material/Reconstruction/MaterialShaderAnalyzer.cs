@@ -934,7 +934,7 @@ public static class MaterialShaderAnalyzer
         bool Lit(Sx term)
         {
             if (lit.TryGetValue(term.Id, out var known)) return known;
-            return lit[term.Id] = ReadsLighting(term) || Collect(term).Any(n => anchors.Contains(n.Id));
+            return lit[term.Id] = ReadsLighting(term) || ReadsInfrastructure(term) || Collect(term).Any(n => anchors.Contains(n.Id));
         }
         var emissive = new Sx?[3];
         for (var c = 0; c < 3; c++)
@@ -1031,6 +1031,11 @@ public static class MaterialShaderAnalyzer
     {
         if (IsLightingSample(n)) return f.Float(0);
         if (n.IsLeaf(MaterialShaderBinder.ViewCategory) && n.Label != null && LightingViewMembers.Contains(n.Label)) return f.Float(0);
+        if (IsInfrastructureNode(n)) return f.Float(0);
+        if (n.IsLeaf("in") && InputRegister(n, out _) is { } reg && reg.StartsWith("TEXCOORD"))
+        {
+            if (int.TryParse(reg["TEXCOORD".Length..], out var index) && index >= 4) return f.Float(0);
+        }
         return null;
     }
 
@@ -1044,6 +1049,63 @@ public static class MaterialShaderAnalyzer
             var n = stack.Pop();
             if (!seen.Add(n.Id)) continue;
             if (IsLightingSample(n)) return true;
+            foreach (var a in n.Args) stack.Push(a);
+        }
+        return false;
+    }
+
+    private static readonly HashSet<string> InfrastructureViewMembers =
+    [
+        "TranslatedWorldToClip", "WorldToClip", "ClipToWorld",
+        "TranslatedWorldToView", "ViewToTranslatedWorld",
+        "TranslatedWorldToCamera", "CameraToTranslatedWorld",
+        "WorldToView", "ViewToWorld",
+        "TranslatedWorldToCameraView", "CameraViewToTranslatedWorld",
+        "ViewToPrevClip", "PrevProjection",
+        "ScreenToWorld", "ScreenToTranslatedWorld",
+        "MobileMultiviewShadowTransform",
+        "VolumetricFogInvGridSize", "VolumetricFogGridZParams",
+        "VolumetricLightmapWorldToUVScale", "VolumetricLightmapWorldToUVAdd",
+        "VolumetricLightmapIndirectionTextureSize", "VolumetricLightmapBrickSize",
+        "SharedBilinearClampedSampler", "SharedBilinearWrappedSampler",
+        "SharedTrilinearClampedSampler", "SharedTrilinearWrappedSampler",
+        "SVPositionToTranslatedWorld", "ScreenPositionScaleBias",
+        "PrevScreenPositionScaleBias", "ViewRectMin",
+        "IndirectLightingCacheShowFlag",
+        "ReflectionCubemapMaxMip", "SkyBoxMul"
+    ];
+
+    private static bool IsInfrastructureNode(Sx n)
+    {
+        if (n.IsLeaf(MaterialShaderBinder.ViewCategory) && n.Label is { } view)
+        {
+            var name = view.StartsWith("View.") ? view[5..].Split('.', '[')[0] : "";
+            if (InfrastructureViewMembers.Contains(name)) return true;
+        }
+        if (n.IsLeaf(MaterialShaderBinder.UniformCategory) && n.Label is { } ub)
+        {
+            var sep = ub.IndexOfAny(['.', '[']);
+            var prefix = sep > 0 ? ub[..sep] : ub;
+            if (prefix.StartsWith("ub", StringComparison.Ordinal) && prefix.Length <= 5) return true;
+            if (prefix is "TranslucentBasePass" or "TranslucentDepthPass" or "OpaqueBasePass"
+                or "MobileBasePass" or "ReflectionCapture" or "VelocityPass") return true;
+        }
+        if (n.Kind == SxKind.Sample && n.Label != null &&
+            (n.Label.Contains("SceneDepthTexture") || n.Label.Contains("VolumetricFog") ||
+             n.Label.Contains("ShadowDepth") || n.Label.Contains("ScreenSpaceAO"))) return true;
+        return false;
+    }
+
+    private static bool ReadsInfrastructure(Sx root)
+    {
+        var seen = new HashSet<int>();
+        var stack = new Stack<Sx>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var n = stack.Pop();
+            if (!seen.Add(n.Id)) continue;
+            if (IsInfrastructureNode(n)) return true;
             foreach (var a in n.Args) stack.Push(a);
         }
         return false;
