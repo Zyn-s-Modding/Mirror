@@ -162,6 +162,49 @@ public sealed partial class MaterialGraphEmitter
             Warnings.Add($"{_unreferenced.Count} parameter(s) the compiled shader never reads (behind static switches that are off by default, or unused) were added unconnected: {string.Join(", ", _unreferenced.Select(e => (string) e.Properties["ParameterName"]!))}");
     }
 
+    private Dictionary<string, (JObject? Font, int Page)>? _fontParameters;
+
+    /* A font parameter compiles to a texture parameter reading one of the font's pages, so the
+     * shaders can't tell it from one. The cooked parameter list keeps fonts apart, with the font
+     * and the page each one reads. */
+    private (JObject? Font, int Page)? FontParameter(string name)
+    {
+        if (_fontParameters == null)
+        {
+            _fontParameters = new Dictionary<string, (JObject?, int)>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (CachedData(_material) is { } cached)
+                {
+                    var legacy = cached.TryGetValue(out FStructFallback parameters, "Parameters");
+                    if (!legacy) parameters = cached;
+                    var slot = legacy ? 3 : (int) EMaterialParameterType.Font;
+                    var infoField = legacy ? "ParameterInfos" : "ParameterInfoSet";
+                    if (parameters.TryGetAllValues(out FStructFallback[] entries, "RuntimeEntries") && slot < entries.Length
+                        && entries[slot] is { } entry && entry.TryGetValue(out FMaterialParameterInfo[] infos, infoField))
+                    {
+                        parameters.TryGetValue(out FPackageIndex[] fonts, "FontValues");
+                        parameters.TryGetValue(out int[] pages, "FontPageValues");
+                        for (var i = 0; i < infos.Length; i++)
+                        {
+                            var parameter = infos[i].Name.Text;
+                            if (string.IsNullOrEmpty(parameter) || parameter == "None") continue;
+                            JObject? font = null;
+                            if (fonts != null && i < fonts.Length && fonts[i] is { IsNull: false } index && index.ResolvedObject is { } resolved)
+                                font = new JObject { ["ObjectName"] = $"{resolved.Class?.Name.Text ?? "Font"}'{resolved.Name.Text}'", ["ObjectPath"] = resolved.GetPathName().Split('.')[0] + ".0" };
+                            _fontParameters[parameter] = (font, pages != null && i < pages.Length ? pages[i] : 0);
+                        }
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Warnings.Add($"font parameters: {e.Message}");
+            }
+        }
+        return _fontParameters.TryGetValue(name, out var found) ? found : null;
+    }
+
     /* What a surviving expression knew about itself that the shaders never saw */
     private static readonly string[] CookedIdentity = ["ExpressionGUID", "Group", "SortPriority", "SliderMin", "SliderMax", "Desc"];
 

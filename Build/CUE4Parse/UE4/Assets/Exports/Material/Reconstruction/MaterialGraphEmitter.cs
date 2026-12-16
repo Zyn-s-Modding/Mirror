@@ -1429,7 +1429,11 @@ public sealed partial class MaterialGraphEmitter
         {
             var resolved = index.ResolvedObject;
             if (resolved != null)
-                info = (resolved.Class?.Name.Text ?? "Texture2D", resolved.GetPathName().Split('.')[0], resolved.Name.Text);
+            {
+                /* A font's page sits inside the font, so it is named through it, Font:Page */
+                var name = resolved.Outer is { Outer: not null } owner ? $"{owner.Name.Text}:{resolved.Name.Text}" : resolved.Name.Text;
+                info = (resolved.Class?.Name.Text ?? "Texture2D", resolved.GetPathName().Split('.')[0], name);
+            }
         }
         _textureInfo[textureIndex] = info;
         return info;
@@ -1467,6 +1471,7 @@ public sealed partial class MaterialGraphEmitter
             var s when s.EndsWith("TC_Masks") => "Masks",
             var s when s.EndsWith("TC_Grayscale") || s.EndsWith("TC_Alpha") || s.EndsWith("TC_SingleFloat") || s.EndsWith("TC_HalfFloat") => srgb ? "Grayscale" : "LinearGrayscale",
             var s when s.EndsWith("TC_HDR") || s.EndsWith("TC_HDR_Compressed") || s.EndsWith("TC_VectorDisplacementmap") || s.EndsWith("TC_HDR_F32") => "LinearColor",
+            var s when s.EndsWith("TC_DistanceFieldFont") => "DistanceFieldFont",
             _ => srgb ? "Color" : "LinearColor"
         };
         return isVirtual ? "Virtual" + type : type;
@@ -1541,6 +1546,17 @@ public sealed partial class MaterialGraphEmitter
         return Keyed(key, () =>
         {
             var named = parameterName != "None";
+            if (named && FontParameter(parameterName) is { } font)
+            {
+                var f = Create("FontSampleParameter");
+                f.Properties["ParameterName"] = parameterName;
+                if (font.Font != null) f.Properties["Font"] = font.Font;
+                f.Properties["FontTexturePage"] = font.Page;
+                /* A font sample always reads the first UV channel and has no input to say otherwise */
+                if (!IsDefaultUv(x.Args.Take(coordCount).ToArray()))
+                    Warnings.Add($"font parameter {parameterName} is read at other coordinates, which a font sample cannot take");
+                return Out(f, 0, 3);
+            }
             var type = resource.ParameterType switch
             {
                 1 => named ? "TextureSampleParameterCube" : "TextureSample",
