@@ -234,18 +234,13 @@ public sealed partial class MaterialGraphEmitter
         var v = lanes.Select(l => l.Float).ToArray();
         return name switch
         {
-            /* Black is what an unconnected Base Color already is, so a constant black is the
-             * compiler's stand-in for a pin nobody wired */
             "BaseColor" => v.All(x => x == 0f),
             "SubsurfaceColor" => v.All(x => x == 1f),
-            "Metallic" => v[0] == 0f,
-            /* An unwired pin and a wired 0.5 compile the same, so the 0.5 is left as the default
-             * it most often is (hair_m's graph leaves Roughness empty) */
+            "Metallic" or "ClearCoat" or "ClearCoatRoughness" => v[0] == 0f,
             "Specular" or "Roughness" => MathF.Abs(v[0] - 0.5f) < 1e-6f,
-            "AmbientOcclusion" => v[0] == 1f,
-            "EmissiveColor" or "WorldPositionOffset" => v.All(x => x == 0f),
+            "Opacity" or "AmbientOcclusion" or "Refraction" => v[0] == 1f,
+            "EmissiveColor" or "WorldPositionOffset" or "DualBlendTransmittance" => v.All(x => x == 0f),
             "Normal" => v.Length == 3 && v[0] == 0f && v[1] == 0f && v[2] == 1f,
-            "Refraction" => v[0] == 1f,
             _ => false
         };
     }
@@ -478,12 +473,29 @@ public sealed partial class MaterialGraphEmitter
         [("If", "B")] = "ConstB"
     };
 
+    private static readonly Dictionary<string, float> InlineDefaults = new()
+    {
+        ["Add.ConstA"] = 0, ["Add.ConstB"] = 0,
+        ["Subtract.ConstA"] = 0, ["Subtract.ConstB"] = 0,
+        ["Multiply.ConstA"] = 0, ["Multiply.ConstB"] = 1,
+        ["Divide.ConstA"] = 1, ["Divide.ConstB"] = 2,
+        ["Min.ConstA"] = 0, ["Min.ConstB"] = 1,
+        ["Max.ConstA"] = 0, ["Max.ConstB"] = 1,
+        ["LinearInterpolate.ConstA"] = 0, ["LinearInterpolate.ConstB"] = 1, ["LinearInterpolate.ConstAlpha"] = 0,
+        ["Clamp.MinDefault"] = 0, ["Clamp.MaxDefault"] = 1,
+        ["Power.ConstExponent"] = 2,
+        ["If.ConstB"] = 0
+    };
+
     private void Connect(Expression e, string property, Value v)
     {
         v = Strict(v);
         if (v.Output == 0 && _byName[v.Node] is { Type: "MaterialExpressionConstant" } constant
             && InlineConstants.TryGetValue((e.Type["MaterialExpression".Length..], property), out var inline))
         {
+            var val = (float)(double)constant.Properties["R"]!;
+            var key = e.Type["MaterialExpression".Length..] + "." + inline;
+            if (InlineDefaults.TryGetValue(key, out var def) && MathF.Abs(val - def) < 1e-6f) return;
             e.Properties[inline] = constant.Properties["R"]!.DeepClone();
             return;
         }
