@@ -917,6 +917,7 @@ public sealed partial class MaterialGraphEmitter
                 return Engine(x);
             case MaterialShaderBinder.UniformCategory:
                 if (x.Label?.StartsWith("MaterialCollection") == true && Collection(x) is { } collection) return collection;
+                if (LocalToWorldEntry(x.Label) is { } matrixEntry) return matrixEntry;
                 if (IsPassInfrastructure(x.Label)) return Constant(0);
                 break;
         }
@@ -1226,11 +1227,48 @@ public sealed partial class MaterialGraphEmitter
                 Connect(e, "Input", ConstantVector([0, 0, 0]));
                 return Out(e, 0, 3);
             }), c);
+        if (LocalToWorldEntry(label) is { } entry) return entry;
         var member = label.StartsWith("Primitive.") ? label["Primitive.".Length..] : label;
         var memberRoot = member.Split('.', '[')[0];
         if (memberRoot is "WorldToLocal" or "LocalToWorld" or "PreviousLocalToWorld" or "CustomPrimitiveData")
             return Constant(0);
         return Custom($"return GetPrimitiveData(Parameters).{member};", label, 1);
+    }
+
+    /* One entry of the primitive's local to world matrix, said as the nodes that read it.
+     *
+     * The shader a graph is read back from is the one built for a lone mesh, where the matrix is the
+     * primitive's own. Instanced meshes put each instance's matrix there instead, which a node asks
+     * for and a matrix read written out as code never gets: foliage left reading the component's
+     * would turn every instance about the component's origin. The last row is where the local origin
+     * lands, and each of the others is where a local axis points. */
+    private Value? LocalToWorldEntry(string? label)
+    {
+        if (label == null) return null;
+        var match = System.Text.RegularExpressions.Regex.Match(label, @"^(?:Primitive\.)?LocalToWorld(?:\[(\d)\]\[(\d)\]|\.M\[(\d)\]\.([xyzw]))$");
+        if (!match.Success) return null;
+        var row = match.Groups[1].Success ? match.Groups[1].Value[0] - '0' : match.Groups[3].Value[0] - '0';
+        var column = match.Groups[2].Success ? match.Groups[2].Value[0] - '0' : "xyzw".IndexOf(match.Groups[4].Value[0]);
+        if (row is < 0 or > 3) return null;
+        if (column == 3) return Constant(row == 3 ? 1 : 0);
+        if (column is < 0 or > 2) return null;
+        if (row == 3)
+            return Mask(Keyed("localorigin", () =>
+            {
+                var e = Create("TransformPosition");
+                e.Properties["TransformSourceType"] = "EMaterialPositionTransformSource::TRANSFORMPOSSOURCE_Local";
+                e.Properties["TransformType"] = "EMaterialPositionTransformSource::TRANSFORMPOSSOURCE_World";
+                Connect(e, "Input", ConstantVector([0, 0, 0]));
+                return Out(e, 0, 3);
+            }), column);
+        return Mask(Keyed($"localaxis:{row}", () =>
+        {
+            var e = Create("Transform");
+            e.Properties["TransformSourceType"] = "EMaterialVectorCoordTransformSource::TRANSFORMSOURCE_Local";
+            e.Properties["TransformType"] = "EMaterialVectorCoordTransform::TRANSFORM_World";
+            Connect(e, "Input", ConstantVector(row switch { 0 => [1, 0, 0], 1 => [0, 1, 0], _ => [0, 0, 1] }));
+            return Out(e, 0, 3);
+        }), column);
     }
 
     private Value? Collection(Sx x)
