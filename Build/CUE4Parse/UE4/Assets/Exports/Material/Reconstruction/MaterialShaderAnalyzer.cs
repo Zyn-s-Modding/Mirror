@@ -64,6 +64,14 @@ public static class MaterialShaderAnalyzer
         }
 
         if (candidates.Count == 0) return null;
+
+        /* A post-process material's own pass is FPostProcessMaterialPS, a shader of no vertex factory. The
+         * mesh shaders it is also compiled with (for the local vertex factory) write the GBuffer from a
+         * stub and read none of the scene textures, so they say nothing of what it draws. */
+        var postProcess = MaterialGraphEmitter.BaseMaterial(material)?.GetOrDefault<FName>("MaterialDomain").Text.Contains("PostProcess") == true
+            && candidates.Any(c => c.Factory.Length == 0);
+        if (postProcess) candidates.RemoveAll(c => c.Factory.Length != 0);
+
         if (candidates.Any(c => !IsAuxiliaryPass(c.Shader)))
             candidates.RemoveAll(c => IsAuxiliaryPass(c.Shader));
 
@@ -82,7 +90,8 @@ public static class MaterialShaderAnalyzer
         if (chosen.Shader.UniformBufferNames.Count == 0)
             InferUniformBufferNames(chosen.Shader, candidates);
 
-        var pins = AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory, EngineShaderProfile.For(provider.Versions.Game));
+        var pins = AnalyzeShader(chosen.Shader, chosen.Program, set, chosen.Index, chosen.Factory, EngineShaderProfile.For(provider.Versions.Game), postProcess: postProcess);
+        if (postProcess) return pins;
 
         /* The vertex shader of the same vertex factory that hands the pixel shader the most (the base
          * pass's, with the tangent basis among its outputs) */
@@ -109,7 +118,29 @@ public static class MaterialShaderAnalyzer
         return pins;
     }
 
-    public static readonly string[] SpriteFactories = ["FNiagaraSpriteVertexFactory", "FParticleSpriteVertexFactory", "FGPUSpriteVertexFactory"];
+    /* Every shader in a material's shader map, for diagnosing which one the analysis reads */
+    public static List<string> DescribeShaders(IVfsFileProvider provider, UMaterialInterface material)
+    {
+        var list = new List<string>();
+        var shaderMap = FindResource(material)?.LoadedShaderMap;
+        if (shaderMap?.Content is not FMaterialShaderMapContent content) { list.Add("no shader map content"); return list; }
+        var resolver = FShaderLibraryResolver.For(provider);
+        var count = resolver.CountShaders(shaderMap);
+        var factories = VertexFactories(content);
+        list.Add($"count {count}, mesh maps {content.OrderedMeshShaderMaps?.Length ?? 0}, shaders {content.Shaders?.Length ?? 0}");
+        foreach (var s in content.Shaders ?? [])
+            list.Add($"  map shader type {(HashedNamesProvider.TryGetEntry(s.Type.Hash, out var tn) ? tn : s.Type.Hash.ToString())} index {s.ResourceIndex}");
+        for (var i = 0; i < count; i++)
+        {
+            if (!resolver.TryGetShader(shaderMap, i, out var blob)) { list.Add($"{i}: missing"); continue; }
+            var shader = DxbcShader.TryParse(blob.Raw);
+            if (shader == null) { list.Add($"{i}: {blob.Frequency} unparsed"); continue; }
+            list.Add($"{i}: {blob.Frequency} vf={factories.GetValueOrDefault(i, "")} targets={shader.Outputs.Count(o => o.SemanticName.Equals("SV_Target", StringComparison.OrdinalIgnoreCase))} buffers={string.Join(",", AllBufferNames(shader))} instr={shader.Program.Length}");
+        }
+        return list;
+    }
+
+    public static readonly string[] SpriteFactories =["FNiagaraSpriteVertexFactory", "FParticleSpriteVertexFactory", "FGPUSpriteVertexFactory"];
 
     /* Which vertex factory each shader in the map was compiled for, by its index in the shader library */
     private static Dictionary<int, string> VertexFactories(FMaterialShaderMapContent content)

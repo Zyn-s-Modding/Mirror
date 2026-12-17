@@ -185,12 +185,13 @@ public static class MaterialLegacy
         {
             for (var i = 0; i < 2; i++)
             {
-                if (!IsGlobal(n.Args[i], 24) || n.Args[i].C < 2) continue;
+                var row = n.Args[i].B;
+                if (!(IsGlobal(n.Args[i], 24) || IsGlobal(n.Args[i], 38)) || n.Args[i].C < 2) continue;
                 var lane = n.Args[i].C - 2;
                 var other = n.Args[1 - i];
                 var negate = other.Is("neg");
                 if (negate) other = other.Args[0];
-                if (!IsPixelPosition(other, lane)) continue;
+                if (!IsPixelPosition(other, lane, row == 24 ? 25 : 37)) continue;
                 var uv = f.Leaf("in", 0, lane, 0, $"TEXCOORD0.{"xy"[lane]}");
                 return negate ? f.Op("neg", uv) : uv;
             }
@@ -241,9 +242,13 @@ public static class MaterialLegacy
         {
             var bias = x.Args[i];
             var scaled = x.Args[1 - i];
-            if (!IsGlobal(bias, 27) || bias.C != lane + 2 || !scaled.Is("mul") || scaled.Args.Length != 2) continue;
+            if (!scaled.Is("mul") || scaled.Args.Length != 2) continue;
             for (var k = 0; k < 2; k++)
-                if (IsGlobal(scaled.Args[k], 27) && scaled.Args[k].C == lane) return scaled.Args[1 - k];
+            {
+                if (IsGlobal(bias, 27) && bias.C == lane + 2 && IsGlobal(scaled.Args[k], 27) && scaled.Args[k].C == lane) return scaled.Args[1 - k];
+                /* 4.25 on: PostProcessInput_0_UVViewportMin (c4) + ViewportUV * PostProcessInput_0_UVViewportSize (c5) */
+                if (IsGlobal(bias, 4) && bias.C == lane && IsGlobal(scaled.Args[k], 5) && scaled.Args[k].C == lane) return scaled.Args[1 - k];
+            }
         }
         return x;
     }
@@ -263,10 +268,12 @@ public static class MaterialLegacy
 
     public const string PostProcessInput0 = "PostprocessInput0";
 
-    private static bool IsGlobal(Sx x, int row) => x.IsLeaf(MaterialShaderBinder.UniformCategory) && x.A == 0 && x.B == row && string.IsNullOrEmpty(x.Label?.Split('[')[0]);
+    /* The pass's own globals: an unnamed buffer 0, which the binder labels ub0 when it has no name at all */
+    private static bool IsGlobal(Sx x, int row) => x.IsLeaf(MaterialShaderBinder.UniformCategory) && x.A == 0 && x.B == row && x.Label?.Split('[')[0] is null or "" or "ub0" or "$Globals";
 
-    /* SvPosition - ViewportRect.xy: the pixel position in the viewport (ViewportRect is a uint4) */
-    private static bool IsPixelPosition(Sx x, int lane)
+    /* SvPosition - ViewportRect.xy: the pixel position in the viewport (ViewportRect is a uint4). 4.25 on
+     * keep the pass's PostProcessOutput_ViewportMin at c37 and its ViewportSizeInverse in c38.zw. */
+    private static bool IsPixelPosition(Sx x, int lane, int rectRow = 25)
     {
         if (!x.Is("add") || x.Args.Length != 2) return false;
         for (var i = 0; i < 2; i++)
@@ -274,7 +281,7 @@ public static class MaterialLegacy
             var position = x.Args[i];
             var offset = x.Args[1 - i];
             if (position.Kind != SxKind.Leaf || position.Op != "in" || !string.Equals(position.Label, $"SV_POSITION.{"xy"[lane]}", StringComparison.OrdinalIgnoreCase)) continue;
-            if (offset.Is("neg") && offset.Args[0].Is("utof") && IsGlobal(offset.Args[0].Args[0], 25) && offset.Args[0].Args[0].C == lane) return true;
+            if (offset.Is("neg") && offset.Args[0].Is("utof") && IsGlobal(offset.Args[0].Args[0], rectRow) && offset.Args[0].Args[0].C == lane) return true;
         }
         return false;
     }

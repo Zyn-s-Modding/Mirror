@@ -1136,7 +1136,7 @@ public sealed partial class MaterialGraphEmitter
         if (label is "View.ViewSizeAndInvSize.x" or "View.ViewSizeAndInvSize.y")
             return Mask(Keyed("viewsize", () => Out(Create("ViewSize"), 0, 2)), label[^1] - 'x');
         if (label is "View.ViewSizeAndInvSize.z" or "View.ViewSizeAndInvSize.w")
-            return Binary("Divide", Constant(1), Mask(Keyed("viewsize", () => Out(Create("ViewSize"), 0, 2)), label[^1] - 'z'));
+            return Binary("Divide", Constant(1), Mask(Keyed("viewsize", () => Out(Create("ViewSize"), 0, 2)), label[^1] == 'z' ? 0 : 1));
         var atmosphere = System.Text.RegularExpressions.Regex.Match(label, @"^View\.AtmosphereLightDirection\[(\d)\]\.([xyz])$");
         if (atmosphere.Success)
         {
@@ -1813,6 +1813,42 @@ public sealed partial class MaterialGraphEmitter
     private static bool IsDefaultUv(Sx[] coords) =>
         coords.Length == 2 && coords[0].Kind == SxKind.Leaf && coords[0].Label == "TEXCOORD0.x" && coords[1].Kind == SxKind.Leaf && coords[1].Label == "TEXCOORD0.y";
 
+    /* A Scene Texture node read at a buffer UV: the node takes a viewport UV and moves it into the buffer
+     * itself, so the buffer UV is moved back first. Its first channel is the value. */
+    private Value SceneTextureAt(string id, Value bufferUv)
+    {
+        var viewportUv = Custom("return (A * View.BufferSizeAndInvSize.xy - View.ViewRectMin.xy) * View.ViewSizeAndInvSize.zw;", "Buffer to Viewport UV", 2, bufferUv);
+        var e = Create("SceneTexture");
+        e.Properties["SceneTextureId"] = $"ESceneTextureId::{id}";
+        Connect(e, "Coordinates", viewportUv);
+        return Mask(Out(e, 0, 4), 0);
+    }
+
+    private SortedSet<int>? _depthRegisters;
+
+    /* Every unnamed scene texture the shader samples at level 0 */
+    private SortedSet<int> DepthRegisters()
+    {
+        if (_depthRegisters != null) return _depthRegisters;
+        _depthRegisters = [];
+        var seen = new HashSet<int>();
+        var stack = new Stack<Sx>((_pins.Raw?.Outputs.Values ?? Enumerable.Empty<Sx>()));
+        while (stack.Count > 0)
+        {
+            var n = stack.Pop();
+            if (!seen.Add(n.Id)) continue;
+            if (n.Kind == SxKind.Sample && n.Op.StartsWith("sample_l") && n.Label is { } l
+                && System.Text.RegularExpressions.Regex.Match(l, @"^SceneTexturesStruct\.r(\d+)$") is { Success: true } m)
+                _depthRegisters.Add(int.Parse(m.Groups[1].Value));
+            foreach (var a in n.Args) stack.Push(a);
+        }
+        if (_depthRegisters.Count == 0) _depthRegisters.Add(0);
+        return _depthRegisters;
+    }
+
+    /* The scene textures the material's shaders read (ESceneTextureId bits), from its compiled output */
+    private uint UsedSceneTextures => (MaterialShaderAnalyzer.FindResource(_material)?.LoadedShaderMap?.Content as FMaterialShaderMapContent)?.MaterialCompilationOutput?.UsedSceneTextures ?? 0;
+
     private Value EngineSample(Sx x)
     {
         var label = x.Label ?? $"t{x.A}";
@@ -1840,6 +1876,35 @@ public sealed partial class MaterialGraphEmitter
                 return Out(e, 0, 4);
             });
             return Mask(node, x.C & 3);
+        }
+
+        /* A post-process pass's scene textures whose names the shader doesn't keep (SceneTexturesStruct.rN),
+         * told apart by the scene textures the material is compiled to use: a uint load of the green
+         * channel is the custom stencil (STENCIL_COMPONENT_SWIZZLE), and a level-0 sample a depth, the
+         * scene's or the custom one. With both depths used, the scene's is declared, and bound, first. */
+        if (IsPostProcessDomain && System.Text.RegularExpressions.Regex.IsMatch(label, @"^SceneTexturesStruct\.r\d+$") && x.Args.Length >= 2)
+        {
+            var coords = x.Args.Select(Scalar).ToArray();
+            var used = UsedSceneTextures;
+            if (op == "ld" && channel == 'y')
+            {
+                /* Load(int3(x, y, mip)) of the stencil: the pixel's centre, as a buffer UV */
+                var pixelUv = Custom("return (float2(asint(A), asint(B)) + 0.5) * View.BufferSizeAndInvSize.zw;", "Pixel to Buffer UV", 2, coords[0], coords[1]);
+                var stencil = SceneTextureAt("PPI_CustomStencil", pixelUv);
+                /* the shader converts the loaded uint itself (utof), so its bits are handed on */
+                return Custom("return asfloat((uint) A);", "Stencil bits", 1, stencil);
+            }
+            if (op == "sample_l")
+            {
+                var scene = (used & (1u << 1)) != 0;
+                var custom = (used & (1u << 13)) != 0;
+                if (scene && custom)
+                    custom = int.Parse(label[(label.LastIndexOf('r') + 1)..]) > DepthRegisters().Min();
+                var bufferUv = Custom("return float2(A, B);", "Buffer UV", 2, coords[0], coords[1]);
+                var depth = SceneTextureAt(custom || !scene ? "PPI_CustomDepth" : "PPI_SceneDepth", bufferUv);
+                /* the node gives the linear depth; the shader read the device depth and converts it itself */
+                return Custom("return ConvertToDeviceZ(A);", "ConvertToDeviceZ", 1, depth);
+            }
         }
 
         if (IsEngineTexture(label)) return Constant(0);
