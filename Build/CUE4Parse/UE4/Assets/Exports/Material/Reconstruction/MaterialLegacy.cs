@@ -336,14 +336,21 @@ public static class MaterialLegacy
         return false;
     }
 
+    private static bool IsUnit(Sx n, int sign) => n.IsConst && (n.IsFloat(sign) || n.Int == sign);
+
+    private static bool ReadsFrontFace(Sx n) => Reads(n, x => x.Kind == SxKind.Leaf && x.Op == "in" && x.Label?.StartsWith("SV_IsFrontFace") == true);
+
+    /* The sign as a select, or as the compare and pick the compiler fuses into one (a != b ? 1 : -1) */
     private static bool IsFrontFaceSign(Sx n) =>
-        n.Is("select") && n.Args[1].IsFloat(1) && n.Args[2].IsFloat(-1) &&
-        Reads(n.Args[0], x => x.Kind == SxKind.Leaf && x.Op == "in" && x.Label?.StartsWith("SV_IsFrontFace") == true);
+        (n.Is("select") && n.Args.Length == 3 && IsUnit(n.Args[1], 1) && IsUnit(n.Args[2], -1) && ReadsFrontFace(n.Args[0]))
+        || (n.Args.Length == 4 && (n.Is("ine") || n.Is("ieq") || n.Is("ne") || n.Is("eq")) && IsUnit(n.Args[2], 1) && IsUnit(n.Args[3], -1)
+            && (ReadsFrontFace(n.Args[0]) || ReadsFrontFace(n.Args[1])));
 
     /* A two-sided material's normal is flipped for back faces by the engine, which is no part of the
      * material */
     public static Sx StripTwoSidedSign(SxFactory f, Sx x)
     {
+        if (IsFrontFaceSign(x)) return f.Float(1);
         if (!x.Is("mul")) return x;
         if (IsFrontFaceSign(x.Args[0])) return StripTwoSidedSign(f, x.Args[1]);
         if (IsFrontFaceSign(x.Args[1])) return StripTwoSidedSign(f, x.Args[0]);

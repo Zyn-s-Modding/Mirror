@@ -107,6 +107,7 @@ public sealed partial class MaterialGraphEmitter
         void Pin(string pin, string name, int lanes)
         {
             if (!_pins.Pins.TryGetValue(pin, out var values) || values.Length == 0) return;
+            if (!IsPinActive(name)) return;
             var cleaned = values.Take(lanes).Select(Clean).ToArray();
             if (name == "Normal" && Normalized(cleaned) is { } inner) cleaned = inner;
             /* A decal writes only what is wired, so a constant there is never the same as nothing */
@@ -225,6 +226,33 @@ public sealed partial class MaterialGraphEmitter
         {
             ["exports"] = exports,
             ["warnings"] = new JArray(inherited.Concat(Warnings).Distinct())
+        };
+    }
+
+    /* Whether the editor reads a pin at all for this material, after UMaterial::IsPropertyActive. An
+     * unlit shader still fills the GBuffer slots of the lit inputs with constants of its own, and wiring
+     * those up leaves nodes hanging off pins the editor greys out. */
+    private bool IsPinActive(string name)
+    {
+        if (BaseMaterial(_material) is not { } material) return true;
+        var domain = material.GetOrDefault<FName>("MaterialDomain").Text;
+        if (domain.Contains("Decal") || domain.Contains("UI")) return true;
+        if (domain.Contains("PostProcess") || domain.Contains("LightFunction"))
+            return name is "EmissiveColor" || (domain.Contains("PostProcess") && name is "Opacity");
+        var shading = material.GetOrDefault<FName>("ShadingModel").Text;
+        var blend = material.GetOrDefault<FName>("BlendMode").Text;
+        var translucent = blend.Contains("Translucent") || blend.Contains("Additive") || blend.Contains("Modulate") || blend.Contains("AlphaComposite") || blend.Contains("AlphaHoldout");
+        var unlit = shading.Contains("Unlit");
+        var subsurface = shading.Contains("Subsurface") || shading.Contains("PreintegratedSkin") || shading.Contains("TwoSidedFoliage") || shading.Contains("Cloth") || shading.Contains("Eye");
+        return name switch
+        {
+            "EmissiveColor" or "WorldPositionOffset" => true,
+            "Opacity" => translucent || (!unlit && subsurface) || shading.Contains("SingleLayerWater") || shading.Contains("ThinTranslucent"),
+            "Refraction" => translucent,
+            "BaseColor" or "Metallic" or "Specular" or "Roughness" or "Normal" or "AmbientOcclusion" => !unlit,
+            "SubsurfaceColor" => !unlit && subsurface,
+            "ClearCoat" or "ClearCoatRoughness" => !unlit && (shading.Contains("ClearCoat") || shading.Contains("Hair") || shading.Contains("Cloth") || shading.Contains("Eye")),
+            _ => true
         };
     }
 
@@ -1217,6 +1245,8 @@ public sealed partial class MaterialGraphEmitter
         if (label.StartsWith("Primitive.ActorWorldPositionHigh") && c >= 0) return Mask(Keyed("actorpos", () => Out(Create("ActorPositionWS"), 0, 3)), c);
         if (label.StartsWith("Primitive.ObjectWorldPositionLow") || label.StartsWith("Primitive.ActorWorldPositionLow")) return Constant(0);
         if (label == "Primitive.ObjectRadius") return Keyed("objradius", () => Out(Create("ObjectRadius")));
+        if (label.StartsWith("Primitive.ObjectBounds.") && c >= 0) return Mask(Keyed("objbounds", () => Out(Create("ObjectBounds"), 0, 3)), c);
+        if (label.StartsWith("Primitive.ObjectOrientation.") && c >= 0) return Mask(Keyed("objorientation", () => Out(Create("ObjectOrientation"), 0, 3)), c);
         /* Where the primitive's local origin lands in the world */
         if (label.StartsWith("Primitive.LocalOrigin") && c >= 0)
             return Mask(Keyed("localorigin", () =>
@@ -1230,8 +1260,14 @@ public sealed partial class MaterialGraphEmitter
         if (LocalToWorldEntry(label) is { } entry) return entry;
         var member = label.StartsWith("Primitive.") ? label["Primitive.".Length..] : label;
         var memberRoot = member.Split('.', '[')[0];
-        if (memberRoot is "WorldToLocal" or "LocalToWorld" or "PreviousLocalToWorld" or "CustomPrimitiveData")
+        if (memberRoot is "WorldToLocal" or "LocalToWorld" or "PreviousLocalToWorld" or "PreviousWorldToLocal" or "CustomPrimitiveData")
             return Constant(0);
+        if (_pins.IsLegacy)
+        {
+            /* UE4 keys the primitive's data by its id and keeps the determinant sign beside the scale */
+            if (member.StartsWith("InvNonUniformScale.")) member = "InvNonUniformScaleAndDeterminantSign" + member["InvNonUniformScale".Length..];
+            return Custom($"return GetPrimitiveData(Parameters.PrimitiveId).{member};", label, 1);
+        }
         return Custom($"return GetPrimitiveData(Parameters).{member};", label, 1);
     }
 
@@ -1630,7 +1666,11 @@ public sealed partial class MaterialGraphEmitter
         });
     }
 
-    private static (Sx A, Sx B, Sx T)? LerpOf(Sx x)
+    private static bool IsNegationOf(Sx negated, Sx a) =>
+        (negated.Is("neg") && negated.Args.Length == 1 && negated.Args[0] == a)
+        || (negated.Is("mul") && negated.Args.Length == 2 && ((negated.Args[0] == a && negated.Args[1].IsConst && negated.Args[1].Float == -1f) || (negated.Args[1] == a && negated.Args[0].IsConst && negated.Args[0].Float == -1f)));
+
+    private (Sx A, Sx B, Sx T)? LerpOf(Sx x)
     {
         if (!x.Is("add") || x.Args.Length != 2) return null;
         for (var i = 0; i < 2; i++)
@@ -1642,6 +1682,9 @@ public sealed partial class MaterialGraphEmitter
             {
                 var t = product.Args[j];
                 var difference = product.Args[1 - j];
+                /* lerp(a, 0, t) leaves no b to take a away from: a + t * -a */
+                if (!a.IsConst && !t.IsConst && IsNegationOf(difference, a))
+                    return (a, _f.Float(0), t);
                 if (!difference.Is("add") || difference.Args.Length != 2) continue;
                 for (var k = 0; k < 2; k++)
                 {

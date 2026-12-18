@@ -337,18 +337,54 @@ public sealed class MaterialShaderBinder : IDxbcBinder
 
     public Sx? BindStructuredLoad(SxFactory f, int resource, Sx index, int byteOffset, int component)
     {
-        if (!_textureRegisters.TryGetValue(resource, out var b) || b.Ub != _sceneSlot) return null;
+        if (!_textureRegisters.TryGetValue(resource, out var b)) return null;
+        /* UE4 keeps the GPU scene's primitive buffer in View, 36 float4s a primitive (SceneData.ush) */
+        if (b.Ub == _viewSlot && b.Ub >= 0 && ResourceLabel(resource) == "View.PrimitiveSceneData")
+        {
+            if (!TryPrimitiveIndex(index, 36, out var row)) return null;
+            var lane = (byteOffset / 4) & 3;
+            if (row == 4 && lane == 3) return f.Float(1);
+            var member = PrimitiveFieldName427(row, lane);
+            return f.Leaf(PrimitiveCategory, row, lane, 0, member != null ? $"Primitive.{member}" : $"Primitive[{row}].{"xyzw"[lane]}");
+        }
+        if (b.Ub != _sceneSlot) return null;
         if (TryCustomDataIndex(index, out var customVector))
         {
             var floatIndex = customVector * 4 + byteOffset / 4 + component;
             return f.Leaf(CustomDataCategory, floatIndex, 0, 0, $"PerInstanceCustomData[{floatIndex}]");
         }
-        if (!TryPrimitiveIndex(index, out var vector)) return null;
+        if (!TryPrimitiveIndex(index, 44, out var vector)) return null;
 
         var element = byteOffset / 4;
         if (vector == 0 && element == 0) return f.Int(0);
         var name = PrimitiveFieldName(vector, element & 3);
         return f.Leaf(PrimitiveCategory, vector, element, 0, name != null ? $"Primitive.{name}" : $"Primitive[{vector}].{"xyzw"[element & 3]}");
+    }
+
+    /* FPrimitiveSceneData as GetPrimitiveData lays it out in 4.22 to 4.27 */
+    public static string? PrimitiveFieldName427(int row, int c)
+    {
+        var axis = "xyzw"[c];
+        return row switch
+        {
+            >= 0 and <= 3 => $"LocalToWorld.M[{row}].{axis}",
+            4 => c < 3 ? $"InvNonUniformScale.{axis}" : "LocalToWorldDeterminantSign",
+            5 => c < 3 ? $"ObjectWorldPositionHigh.{axis}" : "ObjectRadius",
+            >= 6 and <= 9 => $"WorldToLocal.M[{row - 6}].{axis}",
+            >= 10 and <= 13 => $"PreviousLocalToWorld.M[{row - 10}].{axis}",
+            >= 14 and <= 17 => $"PreviousWorldToLocal.M[{row - 14}].{axis}",
+            18 => c < 3 ? $"ActorWorldPositionHigh.{axis}" : "UseSingleSampleShadowFromStationaryLights",
+            19 => c < 3 ? $"ObjectBounds.{axis}" : "LpvBiasMultiplier",
+            20 => c switch { 0 => "DecalReceiverMask", 1 => "PerObjectGBufferData", 2 => "UseVolumetricLightmapShadowFromStationaryLights", _ => "DrawsVelocity" },
+            21 => $"ObjectOrientation.{axis}",
+            22 => $"NonUniformScale.{axis}",
+            23 when c < 3 => $"LocalObjectBoundsMin.{axis}",
+            24 when c < 3 => $"LocalObjectBoundsMax.{axis}",
+            25 when c < 3 => $"PreSkinnedLocalBoundsMin.{axis}",
+            26 when c < 3 => $"PreSkinnedLocalBoundsMax.{axis}",
+            >= 27 and <= 35 => $"CustomPrimitiveData[{row - 27}].{axis}",
+            _ => null
+        };
     }
 
     public static string? PrimitiveFieldName(int vector, int c)
@@ -394,13 +430,13 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         return true;
     }
 
-    private static bool TryPrimitiveIndex(Sx index, out int vector)
+    private static bool TryPrimitiveIndex(Sx index, int stride, out int vector)
     {
         vector = 0;
-        if (index.Is("imul") && IsPrimitiveStride(index)) return true;
+        if (index.Is("imul") && IsPrimitiveStride(index, stride)) return true;
         if (index.Is("iadd"))
         {
-            var mul = index.Args.FirstOrDefault(a => a.Is("imul") && IsPrimitiveStride(a));
+            var mul = index.Args.FirstOrDefault(a => a.Is("imul") && IsPrimitiveStride(a, stride));
             var offset = index.Args.FirstOrDefault(a => a.IsConst);
             if (mul != null && offset != null)
             {
@@ -411,8 +447,8 @@ public sealed class MaterialShaderBinder : IDxbcBinder
         return false;
     }
 
-    private static bool IsPrimitiveStride(Sx mul) =>
-        mul.Args.Any(a => a.IsConst && a.Int == 44) && mul.Args.Any(a => a.Kind == SxKind.Leaf && a.Label?.StartsWith("PRIMITIVE_ID") == true);
+    private static bool IsPrimitiveStride(Sx mul, int stride) =>
+        mul.Args.Any(a => a.IsConst && a.Int == stride) && mul.Args.Any(a => a.Kind == SxKind.Leaf && a.Label?.StartsWith("PRIMITIVE_ID") == true);
 
     public Sx? BindSample(SxFactory f, Sx sample) => null;
 
